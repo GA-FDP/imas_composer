@@ -18,6 +18,12 @@ class ThomsonScatteringMapper(IDSMapper):
     SYSTEMS = ['TANGENTIAL', 'DIVERTOR', 'CORE']
     REVISION = 'BLESSED'
 
+    # First shot whose TS tree stores the per-channel point names (PTNAME).
+    FIRST_SHOT_WITH_PTNAME = 198460
+    # Channels at a major radius above this value [m] are flagged as "wide" in
+    # channel.description. Same threshold as the subsystem split in ida_lite.
+    WIDE_LENS_MIN_R = 2.2
+
     DOCS_PATH = "thomson_scattering.yaml"
     CONFIG_PATH = "thomson_scattering.yaml"
 
@@ -100,15 +106,56 @@ class ThomsonScatteringMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
         
+        # Per-channel point names, only requested for shots that store them
+        self.specs["thomson_scattering._ptname"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=["thomson_scattering._system_availability"],
+            derive_requirements=self._derive_ptname_requirements,
+            ids_path="thomson_scattering._ptname",
+            docs_file=self.DOCS_PATH
+        )
+
+        # Laser that fired each pulse, only requested for active systems
+        self.specs["thomson_scattering._lforder"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=["thomson_scattering._system_availability"],
+            derive_requirements=lambda shot, raw: self._derive_active_system_requirements(shot, raw, 'LFORDER'),
+            ids_path="thomson_scattering._lforder",
+            docs_file=self.DOCS_PATH
+        )
+
         # Channel metadata
         self.specs["thomson_scattering.channel.name"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=[
                 "thomson_scattering._hwmap",
-                "thomson_scattering._system_availability"
+                "thomson_scattering._system_availability",
+                "thomson_scattering._ptname"
             ],
             compose=self._compose_channel_name,
             ids_path="thomson_scattering.channel.name",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["thomson_scattering.channel.description"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[
+                "thomson_scattering._hwmap",
+                "thomson_scattering._system_availability"
+            ],
+            compose=self._compose_channel_description,
+            ids_path="thomson_scattering.channel.description",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["thomson_scattering.channel.laser_index"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[
+                "thomson_scattering._lforder",
+                "thomson_scattering._system_availability"
+            ],
+            compose=self._compose_channel_laser_index,
+            ids_path="thomson_scattering.channel.laser_index",
             docs_file=self.DOCS_PATH
         )
         
@@ -257,38 +304,139 @@ class ThomsonScatteringMapper(IDSMapper):
             )
         return requirements
 
-    # Synthesis functions
-    
-    def _compose_channel_name(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Generate channel names: TS_{system}_r{lens}_{channel}"""
-        names = []
+    def _derive_active_system_requirements(self, shot: int, raw_data: dict, quantity: str) -> List[Requirement]:
+        """
+        Request a per-system quantity only for the systems that have channels.
 
+        Raises KeyError while the R coordinates are not fetched yet, which the
+        composer treats as "retry on the next resolve pass".
+        """
+        requirements = []
         for system in self.SYSTEMS:
-            # Check if R coordinate exists (indicates active system)
             r_key = Requirement(
                 self._get_system_coordinate_path(system, 'R'), shot, 'ELECTRONS'
             ).as_key()
-
-            if r_key not in raw_data:
-                continue
-
             r_data = raw_data[r_key]
             if isinstance(r_data, Exception) or len(r_data) == 0:
                 continue
+            requirements.append(
+                Requirement(self._get_system_measurement_path(system, quantity), shot, 'ELECTRONS')
+            )
+        return requirements
 
-            nc = self._get_system_channel_count(system, shot, raw_data)
-            hwmap_key = self._get_hwmap_key(system, shot, raw_data)
-            ints = raw_data[hwmap_key]
+    def _derive_ptname_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
+        """Request PTNAME for active systems; older shots do not have the node."""
+        if shot < self.FIRST_SHOT_WITH_PTNAME:
+            return []
+        return self._derive_active_system_requirements(shot, raw_data, 'PTNAME')
 
-            if len(np.shape(ints)) < 2:
-                ints = ints.reshape(1, -1)
-            lenses = ints[:, 2]
+    # Synthesis functions
 
-            for j in range(nc):
-                lens_idx = min(j, len(lenses) - 1)
-                names.append(f'TS_{system.lower()}_r{lenses[lens_idx]:+0d}_{j}')
+    def _is_system_active(self, system: str, shot: int, raw_data: dict) -> bool:
+        """A system is active if its R coordinate was fetched and is non-empty."""
+        r_key = Requirement(
+            self._get_system_coordinate_path(system, 'R'), shot, 'ELECTRONS'
+        ).as_key()
+        if r_key not in raw_data:
+            return False
+        r_data = raw_data[r_key]
+        return not isinstance(r_data, Exception) and len(r_data) > 0
+
+    def _get_channel_lenses(self, system: str, shot: int, raw_data: dict) -> np.ndarray:
+        """Lens number of every channel of a system, from column 2 of hwmapints."""
+        nc = self._get_system_channel_count(system, shot, raw_data)
+        ints = raw_data[self._get_hwmap_key(system, shot, raw_data)]
+
+        if len(np.shape(ints)) < 2:
+            ints = ints.reshape(1, -1)
+        lenses = ints[:, 2]
+
+        # Channels beyond the end of the hardware map reuse its last entry
+        return np.array([lenses[min(j, len(lenses) - 1)] for j in range(nc)])
+
+    def _get_point_names(self, system: str, shot: int, raw_data: dict) -> List[str] | None:
+        """PTNAME labels of a system, or None if the shot does not provide one per channel."""
+        ptname_key = Requirement(
+            self._get_system_measurement_path(system, 'PTNAME'), shot, 'ELECTRONS'
+        ).as_key()
+        if ptname_key not in raw_data or isinstance(raw_data[ptname_key], Exception):
+            return None
+
+        point_names = [
+            name.decode().strip() if isinstance(name, bytes) else str(name).strip()
+            for name in np.atleast_1d(raw_data[ptname_key])
+        ]
+        if len(point_names) != self._get_system_channel_count(system, shot, raw_data):
+            return None
+        return point_names
+
+    def _compose_channel_name(self, shot: int, raw_data: dict) -> np.ndarray:
+        """
+        Channel names: the PTNAME label where the shot stores it, otherwise the
+        generated TS_{system}_r{lens}_{channel}.
+        """
+        names = []
+
+        for system in self.SYSTEMS:
+            if not self._is_system_active(system, shot, raw_data):
+                continue
+
+            point_names = self._get_point_names(system, shot, raw_data)
+            if point_names is not None:
+                names.extend(point_names)
+                continue
+
+            lenses = self._get_channel_lenses(system, shot, raw_data)
+            for j, lens in enumerate(lenses):
+                names.append(f'TS_{system.lower()}_r{lens:+0d}_{j}')
 
         return np.array(names)
+
+    def _compose_channel_description(self, shot: int, raw_data: dict) -> np.ndarray:
+        """
+        Subsystem of every channel: {system}_r{lens}, with a _wide suffix for
+        channels at R > WIDE_LENS_MIN_R. Examples: core_r+0, tangential_r+0_wide.
+        """
+        descriptions = []
+
+        for system in self.SYSTEMS:
+            if not self._is_system_active(system, shot, raw_data):
+                continue
+
+            r_key = Requirement(
+                self._get_system_coordinate_path(system, 'R'), shot, 'ELECTRONS'
+            ).as_key()
+            lenses = self._get_channel_lenses(system, shot, raw_data)
+
+            for lens, r in zip(lenses, raw_data[r_key]):
+                suffix = '_wide' if r > self.WIDE_LENS_MIN_R else ''
+                descriptions.append(f'{system.lower()}_r{lens:+0d}{suffix}')
+
+        return np.array(descriptions)
+
+    def _compose_channel_laser_index(self, shot: int, raw_data: dict) -> ak.Array:
+        """
+        Number of the laser that fired each pulse (LFORDER), repeated for every
+        channel of the system so it aligns with channel.{n_e|t_e}.time.
+        """
+        all_laser_indices = []
+
+        for system in self.SYSTEMS:
+            lforder_key = Requirement(
+                self._get_system_measurement_path(system, 'LFORDER'), shot, 'ELECTRONS'
+            ).as_key()
+            if lforder_key not in raw_data:
+                continue
+
+            laser_indices = np.asarray(raw_data[lforder_key]).astype(int)
+            if len(laser_indices) == 0:
+                continue
+
+            nc = self._get_system_channel_count(system, shot, raw_data)
+            for _ in range(nc):
+                all_laser_indices.append(laser_indices)
+
+        return ak.Array(all_laser_indices)
     
     def _compose_channel_identifier(self, shot: int, raw_data: dict) -> np.ndarray:
         """Generate short identifiers: {T|D|C}{channel:02d}"""
