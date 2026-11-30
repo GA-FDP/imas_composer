@@ -11,9 +11,10 @@ import pytest
 
 from imas_composer import ImasComposer
 
-CALIBRATION_SHOT = 190000
+CALIBRATION_SHOT = 170000
+# The PTNAME node entered the TS tree model at shot 187769
 SHOT_WITH_PTNAME = 200000
-SHOT_WITHOUT_PTNAME = 190000
+SHOT_WITHOUT_PTNAME = 185000
 
 METADATA_PATHS = [
     'thomson_scattering.channel.name',
@@ -46,9 +47,15 @@ def _synthetic_mds_data(shot: int) -> dict:
         ('.TS.BLESSED.CORE:LFORDER', shot, 'ELECTRONS'): np.array([1, 2, 1], dtype=np.int32),
     }
     if shot == SHOT_WITH_PTNAME:
-        # MDSplus returns fixed-width, space-padded byte strings
-        mds_data[('.TS.BLESSED.TANGENTIAL:PTNAME', shot, 'ELECTRONS')] = np.array([b'TAN01  ', b'TAN02  ', b'TAN03  '])
-        mds_data[('.TS.BLESSED.CORE:PTNAME', shot, 'ELECTRONS')] = np.array([b'COR01  ', b'COR02  ', b'COR03  ', b'COR04  '])
+        # MDSplus pads the names of a system to a common width. Older shots pad with
+        # uninitialised memory after a NUL terminator, newer ones with blanks; both
+        # spellings occur in the tree and must decode to the same name.
+        mds_data[('.TS.BLESSED.TANGENTIAL:PTNAME', shot, 'ELECTRONS')] = np.array(
+            [b'TAN01\x00em 2', b'TAN02\x00\x00\x005', b'TAN03\x00r 4 ']
+        )
+        mds_data[('.TS.BLESSED.CORE:PTNAME', shot, 'ELECTRONS')] = np.array(
+            [b'COR01  ', b'COR02  ', b'COR03  ', b'COR04  ']
+        )
     return mds_data
 
 

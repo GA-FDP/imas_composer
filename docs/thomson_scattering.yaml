@@ -64,9 +64,14 @@ entries:
   thomson_scattering._ptname:
     summary: Per-channel point names of the active Thomson systems
     description: |
-      Labels assigned to every channel by the Thomson group. The node only
-      exists from shot 198460 on, so it is not requested for earlier shots,
-      and only for systems that have channels (non-empty R).
+      Labels assigned to every channel by the Thomson group, e.g. c03, h48,
+      du09. The node only exists in the tree model from shot 187769 on, so it
+      is not requested for earlier shots, and only for systems that have
+      channels (non-empty R).
+
+      The names are padded to a common width per system; up to around shot
+      199000 the padding is uninitialised memory rather than blanks, so
+      everything from the first NUL byte on is dropped.
     mds_path: .TS.BLESSED.{SYSTEM}:PTNAME
     tree: ELECTRONS
     stage: DERIVED
@@ -118,8 +123,8 @@ entries:
   thomson_scattering.channel.name:
     summary: Channel name
     description: |
-      PTNAME label of the channel for shots that store it (198460 and later).
-      Earlier shots fall back to the generated name below.
+      PTNAME label of the channel for shots that store it (187769 and later),
+      e.g. c03, h48, du09. Earlier shots fall back to the generated name below.
 
       Format: TS_{system}_r{lens}_{channel}
       Examples: TS_tangential_r+2_5, TS_core_r-1_0

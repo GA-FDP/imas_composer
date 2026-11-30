@@ -18,8 +18,11 @@ class ThomsonScatteringMapper(IDSMapper):
     SYSTEMS = ['TANGENTIAL', 'DIVERTOR', 'CORE']
     REVISION = 'BLESSED'
 
-    # First shot whose TS tree stores the per-channel point names (PTNAME).
-    FIRST_SHOT_WITH_PTNAME = 198460
+    # First shot whose TS tree model has the per-channel point name node (PTNAME).
+    # Checked against MDSplus: 187768 raises %TREE-W-NNF, 187769 has the node.
+    # Requesting it for an older shot fails the whole load, because simple_load
+    # raises on any failed fetch.
+    FIRST_SHOT_WITH_PTNAME = 187769
     # Channels at a major radius above this value [m] are flagged as "wide" in
     # channel.description. Same threshold as the subsystem split in ida_lite.
     WIDE_LENS_MIN_R = 2.2
@@ -354,6 +357,19 @@ class ThomsonScatteringMapper(IDSMapper):
         # Channels beyond the end of the hardware map reuse its last entry
         return np.array([lenses[min(j, len(lenses) - 1)] for j in range(nc)])
 
+    @staticmethod
+    def _decode_point_name(name) -> str:
+        """
+        Decode one PTNAME entry into a channel name.
+
+        MDSplus pads the names of a system to a common width. Up to around shot 199000
+        the bytes after the NUL terminator are uninitialised rather than blank, e.g.
+        b'h26\\x00em 2' for shot 190000, so everything from the first NUL on is dropped.
+        """
+        if isinstance(name, bytes):
+            return name.split(b'\x00')[0].decode('ascii').strip()
+        return str(name).split('\x00')[0].strip()
+
     def _get_point_names(self, system: str, shot: int, raw_data: dict) -> List[str] | None:
         """PTNAME labels of a system, or None if the shot does not provide one per channel."""
         ptname_key = Requirement(
@@ -362,10 +378,7 @@ class ThomsonScatteringMapper(IDSMapper):
         if ptname_key not in raw_data or isinstance(raw_data[ptname_key], Exception):
             return None
 
-        point_names = [
-            name.decode().strip() if isinstance(name, bytes) else str(name).strip()
-            for name in np.atleast_1d(raw_data[ptname_key])
-        ]
+        point_names = [self._decode_point_name(name) for name in np.atleast_1d(raw_data[ptname_key])]
         if len(point_names) != self._get_system_channel_count(system, shot, raw_data):
             return None
         return point_names
