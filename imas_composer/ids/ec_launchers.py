@@ -515,7 +515,12 @@ class EcLaunchersMapper(IDSMapper):
         return np.array(modes)
 
     def _compose_o_mode_fraction(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose O-mode power fraction arrays (1 - XMFRAC, on the beam time base)."""
+        """
+        Compose O-mode power fraction arrays (1 - XMFRAC, on the beam time base).
+
+        Unlike _compose_mode and OMAS, a gyrotron without XMFRAC is not served as pure X-mode:
+        its NoData makes the whole field NoData, so clients can tell a recorded fraction from a missing one.
+        """
         active_systems = self._get_active_systems(shot, raw_data)
 
         fraction_arrays = []
@@ -527,15 +532,9 @@ class EcLaunchersMapper(IDSMapper):
 
             xfrac = raw_data[xfrac_key]
             if isinstance(xfrac, NoData):
-                # Pure X-mode if XMFRAC not recorded, consistent with _compose_mode
-                time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
-                time = np.atleast_1d(raw_data[time_key])
-                ntime = len(time) if len(time) > 1 else 1
-                fraction = np.zeros(ntime)
-            else:
-                fraction = np.atleast_1d(1.0 - xfrac)
+                raise xfrac
 
-            fraction_arrays.append(fraction)
+            fraction_arrays.append(np.atleast_1d(1.0 - xfrac))
 
         return np.array(fraction_arrays)
 
