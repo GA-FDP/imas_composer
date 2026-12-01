@@ -44,6 +44,90 @@ CER_ELEMENTS = {
 
 ROMAN_DIGITS = {'I': 1, 'V': 5, 'X': 10}
 
+
+# Shot ranges over which the CER fibre bundles were re-plugged. The names are the last shot
+# Decimals the CER lens position is rounded to before channels are grouped by it. The lens
+# coordinates are stored per channel, so two chords behind one lens can differ in the last
+# float32 bit; rounding makes the grouping exact. One decimal is enough to keep the six
+# lenses installed over shots 136000-204000 apart -- no two of them agree in LENS_PHI to
+# better than 2.9 degrees -- while absorbing that noise.
+# Decimals LENS_PHI is rounded to before channels are grouped by it. The lens angle is
+# stored per channel, so two chords behind one lens can differ in the last float32 bit;
+# rounding makes the grouping exact. One decimal separates every lens installed over shots
+# 136000-206000 -- no two of them agree in LENS_PHI to better than 2.8 degrees -- while
+# absorbing that noise.
+LENS_PHI_DECIMALS = 1
+
+# Subsystem of each CER lens, by subsystem letter and lens toroidal angle in degrees.
+#
+# Channels behind one lens share the collection optics and therefore a calibration, so the
+# lens is the grouping to use for per-subsystem calibration factors, and its toroidal angle
+# identifies it: no two lenses installed over shots 136000-206000 share one. The lens
+# position is also the only part of the chord description that is present for every active
+# channel of every shot -- BEAM_ORDER is absent from roughly one shot in six, and a handful
+# of chords per shot carry no BEAMGEOMETRY -- so it is the only one a mandatory requirement
+# may rest on.
+#
+# The name of each lens is '{T,V}{toroidal angle of the beam it views}{view}', where the
+# view is 'c' for the view reaching the axis and the high field side, 'm' for the
+# mid-radius view and 'e' for the view confined to the outboard edge. The beam and the
+# radial coverage are not re-derived per shot: BEAMGEOMETRY names the left and the right
+# source of a beamline interchangeably for one lens, and which radii a lens covers depends
+# on how many of its chords are active, so deriving either would make the subsystem of a
+# chord change from shot to shot and the calibration factors stop transferring. They were
+# read off the tree once, over shots 136000-206000; tests/verify_cer_subsystems.py
+# re-derives both from CALIBRATION and checks this table against them.
+CER_LENS_SUBSYSTEMS = {
+    ('T', 318.1): 'T30c',    # beam 30, R 1.25-2.29 m
+    ('T', 343.5): 'T30m',    # beam 30, R 1.95-2.21 m
+    ('T', 346.3): 'T330e',   # beam 330, R 2.17-2.32 m
+    ('T', 160.8): 'T210c',   # beam 210, R 1.36-2.21 m, up to shot ~148000
+    ('T', 163.7): 'T210c',   # beam 210, R 1.35-2.20 m, the same lens re-installed
+    ('V', 314.8): 'V330m',   # beam 330, R 1.76-2.16 m
+    ('V', 331.3): 'V330e',   # beam 330, R 2.18-2.32 m
+}
+
+# Subsystem of a chord behind a lens that CER_LENS_SUBSYSTEMS does not know. The toroidal
+# angle still names the group uniquely and stably, so a newly installed lens groups
+# correctly and only reads less well.
+UNKNOWN_LENS_SUBSYSTEM = '{sub}lens{phi:03.0f}'
+
+# Subsystem of a chord whose lens angle could not be read at all.
+UNKNOWN_GEOMETRY_SUBSYSTEM = '{sub}unknown'
+
+
+def _cer_subsystem(sub: str, lens_phi: Optional[float]) -> str:
+    """Subsystem of one CER channel, from the toroidal angle of the lens it looks through.
+
+    Parameters
+    ----------
+    sub : str
+        MDSplus subsystem of the channel, 'TANGENTIAL' or 'VERTICAL'.
+    lens_phi : float or None
+        LENS_PHI of the channel in degrees, or None if the tree carries none.
+
+    Returns
+    -------
+    str
+        The subsystem name, e.g. 'T30c', 'T330e', 'V330e'; see CER_LENS_SUBSYSTEMS.
+
+    Notes
+    -----
+    This replaces the table of channel numbers per shot range that ida_lite carries. The
+    two disagree about the tangential 30 chords: ida_lite groups them by fibre bundle into
+    'T30' and 'T30hfs', but both bundles sit behind the single lens at 318.1 degrees, which
+    is what the calibration is shared through, and nothing in CALIBRATION separates them --
+    they differ only in the radius at which they cross the beam. They are therefore one
+    subsystem, 'T30c', running from the high field side out past the axis.
+    """
+    if lens_phi is None:
+        return UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub=sub[0])
+    lens_phi = round(float(lens_phi), LENS_PHI_DECIMALS)
+    return CER_LENS_SUBSYSTEMS.get(
+        (sub[0], lens_phi), UNKNOWN_LENS_SUBSYSTEM.format(sub=sub[0], phi=lens_phi)
+    )
+
+
 # '<element><charge state in Roman numerals><upper-lower transition>', e.g. 'C VI 8-7'.
 # Spaces are optional and the transition levels may carry orbital letters ('C IV 6h-7i').
 LINEID_PATTERN = re.compile('([A-Z][a-z]*) *([A-Z]*) *([0-9]*[a-z]*-[0-9]*[a-z]*)')
@@ -130,12 +214,21 @@ class ChargeExchangeMapper(IDSMapper):
         new_node = self._handle_ROTC(sub, node)
         return f'dim_of({self._cer_path(sub, ch, new_node)}, 0)/1000'
 
-    def _lineid_path(self, sub: str, ch: int) -> str:
-        """MDSplus path for a channel's spectral line identification, e.g. 'C VI 8-7'.
+    def _calibration_path(self, sub: str, ch: int, node: str) -> str:
+        """MDSplus path of one node of a channel in the CALIBRATION subtree.
 
-        Lives in the CALIBRATION subtree, which is analysis-type independent.
+        CALIBRATION holds the static description of the chord -- its optics, its sight line
+        and the line it is tuned to -- and is independent of the analysis type.
         """
-        return f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LINEID'
+        return f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:{node}'
+
+    def _lineid_path(self, sub: str, ch: int) -> str:
+        """MDSplus path for a channel's spectral line identification, e.g. 'C VI 8-7'."""
+        return self._calibration_path(sub, ch, 'LINEID')
+
+    def _lens_phi_path(self, sub: str, ch: int) -> str:
+        """MDSplus path for the toroidal angle of a channel's lens, in degrees."""
+        return self._calibration_path(sub, ch, 'LENS_PHI')
 
     def _zeff_path(self) -> str:
         """MDSplus path for bulk ZEFF data — flattened array covering all channels."""
@@ -314,6 +407,16 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        # Toroidal angle of the lens of every chord, which channel.description is grouped
+        # by; see CER_LENS_SUBSYSTEMS.
+        self.specs["charge_exchange._lens_phi"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(self._lens_phi_path),
+            ids_path="charge_exchange._lens_phi",
+            docs_file=self.DOCS_PATH
+        )
+
         # Bulk IMPDENS data: ZEFF and CONCEN (ion fraction) are flattened arrays
         # covering all channels. INDECIES maps array columns to CER channel numbers.
         # ARRAY_ORDER from CALIBRATION describes the subsystem/channel ordering.
@@ -419,6 +522,16 @@ class ChargeExchangeMapper(IDSMapper):
             depends_on=_active_deps,
             compose=self._compose_name,
             ids_path="charge_exchange.channel.name",
+            docs_file=self.DOCS_PATH
+        )
+
+        _lens_deps = _active_deps + ["charge_exchange._lens_phi"]
+
+        self.specs["charge_exchange.channel.description"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_lens_deps,
+            compose=self._compose_description,
+            ids_path="charge_exchange.channel.description",
             docs_file=self.DOCS_PATH
         )
 
@@ -744,6 +857,23 @@ class ChargeExchangeMapper(IDSMapper):
         """
         active = self._get_active_channels(shot, raw_data)
         return np.array([f'impCER_{sub}{ch:02d}' for sub, ch in active])
+
+    def _get_lens_angle(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[float]:
+        """Toroidal angle of the lens of one channel, in degrees, or None if not in the tree."""
+        lens_phi = self._lookup(raw_data, shot, self._lens_phi_path(sub, ch))
+        if lens_phi is None:
+            return None
+        return float(np.atleast_1d(lens_phi)[0])
+
+    def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the subsystem of every active channel, e.g. 'T30c', 'T330e', 'V330e'.
+
+        Grouped by the lens the chord looks through, not by a table of channel numbers per
+        shot range; see _cer_subsystem for the grouping and the naming.
+        """
+        active = self._get_active_channels(shot, raw_data)
+        return np.array([_cer_subsystem(sub, self._get_lens_angle(shot, raw_data, sub, ch))
+                         for sub, ch in active])
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""
