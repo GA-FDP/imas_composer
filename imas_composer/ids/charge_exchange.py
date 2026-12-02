@@ -8,9 +8,10 @@ See OMAS: omas/machine_mappings/d3d.py::charge_exchange_data
 
 MDSplus tree: IONS
 Subsystems: TANGENTIAL, VERTICAL
-Analysis type: CERQUICK (default, configurable)
+Analysis type: CERAUTO by default; CERFIT or CERQUICK through the cer_analysis_type
+argument of ImasComposer and simple_load.
 
-Channel discovery: getnci("CER.{analysis_type}.{sub}.CHANNEL*:TIME","LENGTH") is
+Channel discovery: getnci("CER.{cer_analysis_type}.{sub}.CHANNEL*:TIME","LENGTH") is
 fetched per subsystem; channels with LENGTH > 0 are active and fetched individually.
 """
 
@@ -44,60 +45,91 @@ CER_ELEMENTS = {
 
 ROMAN_DIGITS = {'I': 1, 'V': 5, 'X': 10}
 
+# CER analysis flavours, as the subtrees of \\IONS::TOP.CER are named.
+#
+# CERAUTO is the default because it is the only one that is filled for nearly every shot.
+# CERFIT holds the dedicated fits, which exist only where someone ran one -- it is empty on
+# most shots, and selecting it then yields no channels at all rather than an error. CERQUICK
+# is the on-line analysis. The flavour also decides which channels are active: at shot
+# 150000 CERAUTO has T01-T24 while CERQUICK is missing T15.
+CER_ANALYSIS_TYPES = ('CERAUTO', 'CERFIT', 'CERQUICK')
+DEFAULT_CER_ANALYSIS_TYPE = 'CERAUTO'
 
-# Shot ranges over which the CER fibre bundles were re-plugged. The names are the last shot
-# Decimals the CER lens position is rounded to before channels are grouped by it. The lens
-# coordinates are stored per channel, so two chords behind one lens can differ in the last
-# float32 bit; rounding makes the grouping exact. One decimal is enough to keep the six
-# lenses installed over shots 136000-204000 apart -- no two of them agree in LENS_PHI to
-# better than 2.9 degrees -- while absorbing that noise.
-# Decimals LENS_PHI is rounded to before channels are grouped by it. The lens angle is
-# stored per channel, so two chords behind one lens can differ in the last float32 bit;
-# rounding makes the grouping exact. One decimal separates every lens installed over shots
-# 136000-206000 -- no two of them agree in LENS_PHI to better than 2.8 degrees -- while
-# absorbing that noise.
+# Decimals LENS_PHI is rounded to before channels are grouped by it. The lens angle is stored
+# per channel, so two chords behind one lens can differ in the last float32 bit; one decimal
+# separates every lens installed over shots 136000-206000 (none agree to better than 2.8 deg).
 LENS_PHI_DECIMALS = 1
 
-# Subsystem of each CER lens, by subsystem letter and lens toroidal angle in degrees.
+# (MDSplus subsystem letter, lens toroidal angle in degrees) -> (beam angle, view).
 #
-# Channels behind one lens share the collection optics and therefore a calibration, so the
-# lens is the grouping to use for per-subsystem calibration factors, and its toroidal angle
-# identifies it: no two lenses installed over shots 136000-206000 share one. The lens
-# position is also the only part of the chord description that is present for every active
-# channel of every shot -- BEAM_ORDER is absent from roughly one shot in six, and a handful
-# of chords per shot carry no BEAMGEOMETRY -- so it is the only one a mandatory requirement
-# may rest on.
+# The lens is read off the tree once, over shots 136000-206000. Chords behind one lens share
+# the collection optics and therefore a calibration, so the lens is the grouping for
+# per-subsystem calibration factors. The beam angle here is only the fallback for a channel
+# whose BEAMID is not in the tree; see _cer_subsystem.
 #
-# The name of each lens is '{T,V}{toroidal angle of the beam it views}{view}', where the
-# view is 'c' for the view reaching the axis and the high field side, 'm' for the
-# mid-radius view and 'e' for the view confined to the outboard edge. The beam and the
-# radial coverage are not re-derived per shot: BEAMGEOMETRY names the left and the right
-# source of a beamline interchangeably for one lens, and which radii a lens covers depends
-# on how many of its chords are active, so deriving either would make the subsystem of a
-# chord change from shot to shot and the calibration factors stop transferring. They were
-# read off the tree once, over shots 136000-206000; tests/verify_cer_subsystems.py
-# re-derives both from CALIBRATION and checks this table against them.
-CER_LENS_SUBSYSTEMS = {
-    ('T', 318.1): 'T30c',    # beam 30, R 1.25-2.29 m
-    ('T', 343.5): 'T30m',    # beam 30, R 1.95-2.21 m
-    ('T', 346.3): 'T330e',   # beam 330, R 2.17-2.32 m
-    ('T', 160.8): 'T210c',   # beam 210, R 1.36-2.21 m, up to shot ~148000
-    ('T', 163.7): 'T210c',   # beam 210, R 1.35-2.20 m, the same lens re-installed
-    ('V', 314.8): 'V330m',   # beam 330, R 1.76-2.16 m
-    ('V', 331.3): 'V330e',   # beam 330, R 2.18-2.32 m
+# View letters follow the rules agreed for CER:
+#   tangential, 330 beam from the single 330 optics head   -> 'e' (edge)
+#   tangential, other beams                                 -> 'c' (core) or 'm' (mid-radius),
+#                                                              by the lens angle alone
+#   vertical                                                -> 'c' (core) or 'e' (edge),
+#                                                              by the lens position
+# Radial coverage is deliberately not used to choose a view.
+CER_LENS_VIEWS = {
+    ('T', 318.1): ('30', 'c'),
+    ('T', 343.5): ('30', 'm'),
+    ('T', 346.3): ('330', 'e'),
+    ('T', 160.8): ('210', 'c'),
+    ('T', 163.7): ('210', 'c'),   # the 210 lens, re-installed three degrees away
+    ('V', 314.8): ('330', 'c'),
+    ('V', 331.3): ('330', 'e'),
 }
 
-# Subsystem of a chord behind a lens that CER_LENS_SUBSYSTEMS does not know. The toroidal
-# angle still names the group uniquely and stably, so a newly installed lens groups
-# correctly and only reads less well.
+# hfs (high field side) chords of the tangential 30 and 210 beams. Until a physical separation
+# exists in the tree, any such channel numbered from HFS_FIRST_CHANNEL on is hfs. This is a
+# working assumption; see _cer_subsystem.
+HFS_FIRST_CHANNEL = 17
+HFS_BEAM_ANGLES = ('30', '210')
+
+# Subsystem of a chord behind a lens that CER_LENS_VIEWS does not know.
 UNKNOWN_LENS_SUBSYSTEM = '{sub}lens{phi:03.0f}'
 
 # Subsystem of a chord whose lens angle could not be read at all.
 UNKNOWN_GEOMETRY_SUBSYSTEM = '{sub}unknown'
 
 
-def _cer_subsystem(sub: str, lens_phi: Optional[float]) -> str:
-    """Subsystem of one CER channel, from the toroidal angle of the lens it looks through.
+def _beam_angle_from_beamid(beamid_values) -> Optional[str]:
+    """Most common beam angle over a BEAMID time trace, e.g. ['030L', '030R', ''] -> '30'.
+
+    Parameters
+    ----------
+    beamid_values : iterable of bytes or str
+        BEAMID samples. Each is a three-digit beam angle followed by a side letter, 'L', 'R'
+        or 'B' (both), or empty when no beam was on.
+
+    Returns
+    -------
+    str or None
+        The beam angle without leading zeros, or None if no sample names a beam.
+
+    Notes
+    -----
+    The side letter is dropped on purpose. The left and right source of a beamline switch
+    during a shot, and a chord keeps its view of the beamline, so only the angle identifies
+    the subsystem.
+    """
+    angles = []
+    for value in beamid_values:
+        text = value.decode().strip() if isinstance(value, bytes) else str(value).strip()
+        if len(text) > 1 and text[-1] in 'LRB' and text[:-1].isdigit():
+            angles.append(str(int(text[:-1])))
+    if not angles:
+        return None
+    return max(set(angles), key=angles.count)
+
+
+def _cer_subsystem(sub: str, lens_phi: Optional[float], channel: int,
+                   beam_angle: Optional[str] = None) -> str:
+    """Subsystem of one CER channel, e.g. 'T30c', 'T30hfs', 'T330e', 'V330c'.
 
     Parameters
     ----------
@@ -105,27 +137,42 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float]) -> str:
         MDSplus subsystem of the channel, 'TANGENTIAL' or 'VERTICAL'.
     lens_phi : float or None
         LENS_PHI of the channel in degrees, or None if the tree carries none.
+    channel : int
+        1-based channel number, used only by the hfs assumption.
+    beam_angle : str or None
+        Beam angle the channel's BEAMID names, e.g. '30'. Overrides the angle in the lens
+        table when given; None when the tree carries no BEAMID for the channel.
 
     Returns
     -------
     str
-        The subsystem name, e.g. 'T30c', 'T330e', 'V330e'; see CER_LENS_SUBSYSTEMS.
+        '{T,V}{beam angle}{view}', with view one of c, m, e or hfs.
 
     Notes
     -----
-    This replaces the table of channel numbers per shot range that ida_lite carries. The
-    two disagree about the tangential 30 chords: ida_lite groups them by fibre bundle into
-    'T30' and 'T30hfs', but both bundles sit behind the single lens at 318.1 degrees, which
-    is what the calibration is shared through, and nothing in CALIBRATION separates them --
-    they differ only in the radius at which they cross the beam. They are therefore one
-    subsystem, 'T30c', running from the high field side out past the axis.
+    Beam angle: BEAMID when present, else the angle of the lens in CER_LENS_VIEWS. BEAMID
+    gives the beam per channel and per time, so it is the better source, and it is omitted
+    on shots where the tree does not carry it.
+
+    hfs: a working assumption, not a measurement. The tree gives no optics or geometry node
+    that separates the hfs chords of the 30 and 210 beams from their core neighbours: the
+    same lens, the same LINEID and the same beam are shared, and the radii at which the
+    chords cross the beam are not used here. Chords numbered HFS_FIRST_CHANNEL or higher on
+    those beams are therefore called hfs. The 330 optics head has no hfs chords, and the
+    vertical system has none either.
     """
+    letter = sub[0]
     if lens_phi is None:
-        return UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub=sub[0])
+        return UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub=letter)
     lens_phi = round(float(lens_phi), LENS_PHI_DECIMALS)
-    return CER_LENS_SUBSYSTEMS.get(
-        (sub[0], lens_phi), UNKNOWN_LENS_SUBSYSTEM.format(sub=sub[0], phi=lens_phi)
-    )
+    if (letter, lens_phi) not in CER_LENS_VIEWS:
+        return UNKNOWN_LENS_SUBSYSTEM.format(sub=letter, phi=lens_phi)
+
+    lens_angle, view = CER_LENS_VIEWS[(letter, lens_phi)]
+    angle = beam_angle if beam_angle is not None else lens_angle
+    if letter == 'T' and view != 'e' and angle in HFS_BEAM_ANGLES and channel >= HFS_FIRST_CHANNEL:
+        view = 'hfs'
+    return f'{letter}{angle}{view}'
 
 
 # '<element><charge state in Roman numerals><upper-lower transition>', e.g. 'C VI 8-7'.
@@ -181,14 +228,27 @@ class ChargeExchangeMapper(IDSMapper):
     DOCS_PATH = "charge_exchange.yaml"
     CONFIG_PATH = "charge_exchange.yaml"
 
-    def __init__(self, analysis_type: str = 'CERAUTO', **kwargs):
-        """
-        Initialize charge exchange mapper.
+    def __init__(self, cer_analysis_type: str = DEFAULT_CER_ANALYSIS_TYPE, **kwargs):
+        """Initialize the charge exchange mapper.
 
-        Args:
-            analysis_type: CER analysis quality level ('CERAUTO', 'CERQUICK', 'CERFIT')
+        Parameters
+        ----------
+        cer_analysis_type : str
+            CER analysis flavour to read, one of CER_ANALYSIS_TYPES. Defaults to CERAUTO.
+
+        Raises
+        ------
+        ValueError
+            If the flavour is not one of CER_ANALYSIS_TYPES. It is interpolated straight
+            into every MDSplus path, so an unknown one would otherwise surface as a tree
+            error per channel, far from the argument that caused it.
         """
-        self.analysis_type = analysis_type
+        if cer_analysis_type not in CER_ANALYSIS_TYPES:
+            raise ValueError(
+                f'cer_analysis_type={cer_analysis_type!r} is not a CER analysis flavour; '
+                f'expected one of {CER_ANALYSIS_TYPES}.'
+            )
+        self.analysis_type = cer_analysis_type
         super().__init__()
         # Load subsystem config from YAML
         self.SUBSYSTEMS = self._load_config().get('subsystems', ['TANGENTIAL', 'VERTICAL'])
@@ -229,6 +289,23 @@ class ChargeExchangeMapper(IDSMapper):
     def _lens_phi_path(self, sub: str, ch: int) -> str:
         """MDSplus path for the toroidal angle of a channel's lens, in degrees."""
         return self._calibration_path(sub, ch, 'LENS_PHI')
+
+    def _beamid_path(self, sub: str, ch: int) -> str:
+        """MDSplus path for the beam time trace of a channel, e.g. '030L' per sample.
+
+        Lives in the analysis subtree, so it follows the analysis type. Not present on every
+        shot; see _beamid_nodes_path.
+        """
+        return f'\\IONS::TOP.CER.{self.analysis_type}.{sub}.CHANNEL{ch:02d}:BEAMID'
+
+    def _beamid_nodes_path(self, sub: str, attribute: str) -> str:
+        """getnci over the BEAMID nodes of one subsystem.
+
+        attribute 'LENGTH' gives the number of samples per node; 'fullpath' gives its name.
+        Both come back in the same node order, so they are read together and the channel
+        number is taken from the name rather than from the position.
+        """
+        return f'getnci("CER.{self.analysis_type}.{sub}.CHANNEL*:BEAMID","{attribute}")'
 
     def _zeff_path(self) -> str:
         """MDSplus path for bulk ZEFF data — flattened array covering all channels."""
@@ -408,7 +485,7 @@ class ChargeExchangeMapper(IDSMapper):
         )
 
         # Toroidal angle of the lens of every chord, which channel.description is grouped
-        # by; see CER_LENS_SUBSYSTEMS.
+        # by; see _cer_subsystem.
         self.specs["charge_exchange._lens_phi"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
@@ -508,6 +585,30 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        # BEAMID per channel: the beam the chord views, as a time trace. Which channels carry
+        # it is found first, from the getnci LENGTH and fullpath arrays (see _beamid_nodes_path),
+        # so a shot without BEAMID is not a failed fetch.
+        _beamid_name_deps = []
+        for sub in self.SUBSYSTEMS:
+            letter = sub[0]
+            for attribute in ('LENGTH', 'fullpath'):
+                name = f"charge_exchange._beamid_nodes_{letter}_{attribute.lower()}"
+                self.specs[name] = IDSEntrySpec(
+                    stage=RequirementStage.DIRECT,
+                    static_requirements=[Requirement(self._beamid_nodes_path(sub, attribute), 0, 'IONS')],
+                    ids_path=name,
+                    docs_file=self.DOCS_PATH
+                )
+                _beamid_name_deps.append(name)
+
+        self.specs["charge_exchange._beamid"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_beamid_name_deps,
+            derive_requirements=self._derive_beamid_requirements,
+            ids_path="charge_exchange._beamid",
+            docs_file=self.DOCS_PATH
+        )
+
         # ---- Public COMPUTED specs ----
         self.specs["charge_exchange.channel.identifier"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -525,7 +626,7 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        _lens_deps = _active_deps + ["charge_exchange._lens_phi"]
+        _lens_deps = _active_deps + ["charge_exchange._lens_phi", "charge_exchange._beamid"]
 
         self.specs["charge_exchange.channel.description"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -858,22 +959,48 @@ class ChargeExchangeMapper(IDSMapper):
         active = self._get_active_channels(shot, raw_data)
         return np.array([f'impCER_{sub}{ch:02d}' for sub, ch in active])
 
-    def _get_lens_angle(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[float]:
-        """Toroidal angle of the lens of one channel, in degrees, or None if not in the tree."""
+    def _derive_beamid_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
+        """BEAMID time traces of the channels that carry samples, for this analysis type."""
+        requirements = []
+        for sub in self.SUBSYSTEMS:
+            lengths = self._lookup(raw_data, shot, self._beamid_nodes_path(sub, 'LENGTH'))
+            names = self._lookup(raw_data, shot, self._beamid_nodes_path(sub, 'fullpath'))
+            if lengths is None or names is None:
+                continue
+            for name, length in zip(np.atleast_1d(names), np.atleast_1d(lengths)):
+                text = name.decode() if isinstance(name, bytes) else str(name)
+                match = re.search(r'CHANNEL(\d+)', text)
+                if match is None or length <= 0:
+                    continue
+                requirements.append(Requirement(self._beamid_path(sub, int(match.group(1))), shot, 'IONS'))
+        return requirements
+
+    def _get_lens_phi(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[float]:
+        """LENS_PHI of one channel in degrees, or None if the tree does not carry it."""
         lens_phi = self._lookup(raw_data, shot, self._lens_phi_path(sub, ch))
         if lens_phi is None:
             return None
         return float(np.atleast_1d(lens_phi)[0])
 
-    def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose the subsystem of every active channel, e.g. 'T30c', 'T330e', 'V330e'.
+    def _get_beam_angle(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[str]:
+        """Beam angle named by the BEAMID of one channel, or None if it carries none."""
+        beamid = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
+        if beamid is None:
+            return None
+        return _beam_angle_from_beamid(np.atleast_1d(beamid))
 
-        Grouped by the lens the chord looks through, not by a table of channel numbers per
-        shot range; see _cer_subsystem for the grouping and the naming.
+    def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the subsystem of every active channel, e.g. 'T30c', 'T30hfs', 'V330e'.
+
+        Each name is '{T,V}{beam angle}{view}'. The beam angle comes from BEAMID where the tree
+        carries it and from the lens otherwise; the view comes from the lens. See _cer_subsystem.
         """
         active = self._get_active_channels(shot, raw_data)
-        return np.array([_cer_subsystem(sub, self._get_lens_angle(shot, raw_data, sub, ch))
-                         for sub, ch in active])
+        return np.array([
+            _cer_subsystem(sub, self._get_lens_phi(shot, raw_data, sub, ch), ch,
+                           self._get_beam_angle(shot, raw_data, sub, ch))
+            for sub, ch in active
+        ])
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""

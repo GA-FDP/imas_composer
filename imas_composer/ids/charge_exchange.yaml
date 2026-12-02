@@ -16,10 +16,10 @@ subsystems:
 fields:
   - channel.identifier
   - channel.name
-# description holds the CER subsystem of the channel (T30c, T30m, T330e, T210c, V330m,
-# V330e): the chords behind one lens, which share collection optics and therefore a
-# calibration. Derived from CALIBRATION LENS_*/BEAMGEOMETRY/PLASMA_R, not stored as such;
-# see _cer_subsystems in charge_exchange.py.
+# description holds the CER subsystem of the channel, '{T,V}{beam angle}{view}', e.g. T30c,
+# T30m, T30hfs, T330e, T210hfs, V330c, V330e: the chords behind one lens, which share the
+# collection optics and therefore a calibration. Derived from CALIBRATION LENS_PHI and the
+# analysis-subtree BEAMID; not stored as such. See _cer_subsystem in charge_exchange.py.
   - channel.description
   - channel.position.r.data
   - channel.position.r.time

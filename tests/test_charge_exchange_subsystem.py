@@ -1,134 +1,203 @@
 """
 Tests for the CER channel subsystem (charge_exchange.channel.description).
 
-A channel's subsystem is the lens it looks through, named in CER_LENS_SUBSYSTEMS. The
-offline tests below feed synthetic LENS_PHI values through the resolve-compose loop and
-need no MDSplus and no OMAS. The verification at the bottom is marked requires_mdsplus: it
-re-derives the beam and the radial coverage of every lens from CALIBRATION BEAMGEOMETRY,
-BEAM_ORDER and PLASMA_R -- which the mapper never reads -- and checks the table against
-them.
+A subsystem is '{T,V}{beam angle}{view}'. The offline tests feed synthetic LENS_PHI and BEAMID
+values through the resolve-compose loop and need no MDSplus and no OMAS. The tests marked
+requires_mdsplus check the lens table against the BEAMID the tree carries on real shots.
 """
-import re
-
 import numpy as np
 import pytest
 
 from imas_composer import ImasComposer
 from imas_composer.ids.charge_exchange import (
-    CER_LENS_SUBSYSTEMS,
+    CER_LENS_VIEWS,
+    HFS_FIRST_CHANNEL,
     LENS_PHI_DECIMALS,
     UNKNOWN_GEOMETRY_SUBSYSTEM,
+    _beam_angle_from_beamid,
     _cer_subsystem,
 )
 
 # Highest channel number the synthetic trees below describe.
 N_CHANNELS = 56
 
-# Two shots far enough apart that the ida_lite table this replaced grouped them differently.
-OLD_SHOT = 150000
+SUB_LETTER = {'TANGENTIAL': 'T', 'VERTICAL': 'V'}
 MODERN_SHOT = 200000
 
-# Lens toroidal angles in degrees, by the name they carry. The inverse of the table.
-TANGENTIAL_LENSES = {name: phi for (sub, phi), name in CER_LENS_SUBSYSTEMS.items() if sub == 'T'}
-VERTICAL_LENSES = {name: phi for (sub, phi), name in CER_LENS_SUBSYSTEMS.items() if sub == 'V'}
-
-# A toroidal angle no lens has ever been installed at.
-UNKNOWN_LENS_PHI = 99.4
-
 
 # -----------------------------------------------------------------------------
-# The table and the naming
+# Naming, offline
 # -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize('key,name', sorted(CER_LENS_SUBSYSTEMS.items()))
-def test_lens_angle_names_its_subsystem(key, name):
-    """Every tabled lens names the subsystem the table gives it."""
-    sub = {'T': 'TANGENTIAL', 'V': 'VERTICAL'}[key[0]]
+@pytest.mark.parametrize('key,expected', sorted(CER_LENS_VIEWS.items()))
+def test_lens_names_its_beam_and_view(key, expected):
+    """Without BEAMID a channel takes the angle and view of its lens."""
+    letter, phi = key
+    sub = 'TANGENTIAL' if letter == 'T' else 'VERTICAL'
+    angle, view = expected
 
-    assert _cer_subsystem(sub, key[1]) == name
+    assert _cer_subsystem(sub, phi, channel=1) == f'{letter}{angle}{view}'
 
 
-@pytest.mark.parametrize('key,name', sorted(CER_LENS_SUBSYSTEMS.items()))
-@pytest.mark.parametrize('noise', [-0.04, -0.01, 0.0, 0.01, 0.04])
-def test_float_noise_in_the_lens_angle_does_not_split_a_lens(key, name, noise):
+@pytest.mark.parametrize('phi', [-0.04, -0.01, 0.0, 0.01, 0.04])
+def test_float_noise_in_lens_angle_does_not_split_a_lens(phi):
     """LENS_PHI is stored per channel, so chords behind one lens differ in the last bit."""
-    sub = {'T': 'TANGENTIAL', 'V': 'VERTICAL'}[key[0]]
-
-    assert _cer_subsystem(sub, key[1] + noise) == name
+    assert _cer_subsystem('TANGENTIAL', 318.1 + phi, channel=1) == 'T30c'
 
 
-def test_installed_lenses_are_separated_by_more_than_the_rounding():
-    """Rounding LENS_PHI may absorb float noise, but must never merge two lenses."""
+def test_lens_angles_are_separated_by_more_than_the_rounding():
+    """Rounding may absorb float noise but must never merge two lenses."""
     rounding = 10.0 ** -LENS_PHI_DECIMALS
-    for lenses in (TANGENTIAL_LENSES, VERTICAL_LENSES):
-        angles = sorted(lenses.values())
+    for letter in 'TV':
+        angles = sorted(phi for (l, phi) in CER_LENS_VIEWS if l == letter)
         separations = np.diff(angles)
 
-        assert np.all(separations > rounding), f'lenses {angles} are closer than {rounding} deg'
+        assert np.all(separations > rounding), f'{letter} lenses {angles} are too close'
 
 
-@pytest.mark.parametrize('name', sorted(set(CER_LENS_SUBSYSTEMS.values())))
-def test_subsystem_names_are_well_formed(name):
-    """'{T,V}{beam angle}{view}', so that a name can be read without the table."""
-    assert re.fullmatch(r'[TV]\d+[cme]', name), f'{name} is not a subsystem name'
+@pytest.mark.parametrize('sub,phi,channel,expected', [
+    # Tangential 30: core and mid-radius lenses, hfs from HFS_FIRST_CHANNEL on
+    ('TANGENTIAL', 318.1, 3, 'T30c'),
+    ('TANGENTIAL', 343.5, 6, 'T30m'),
+    ('TANGENTIAL', 318.1, 17, 'T30hfs'),
+    ('TANGENTIAL', 343.5, 21, 'T30hfs'),
+    # Tangential 210: one lens, so only its hfs chords differ
+    ('TANGENTIAL', 163.7, 26, 'T210hfs'),
+    # Tangential 330: the single optics head, edge, and never hfs
+    ('TANGENTIAL', 346.3, 12, 'T330e'),
+    ('TANGENTIAL', 346.3, 45, 'T330e'),
+    # Vertical 330: core or edge by lens position, never hfs
+    ('VERTICAL', 314.8, 30, 'V330c'),
+    ('VERTICAL', 331.3, 3, 'V330e'),
+])
+def test_names_follow_the_agreed_rules(sub, phi, channel, expected):
+    assert _cer_subsystem(sub, phi, channel) == expected
 
 
-def test_both_210_lenses_name_one_subsystem():
-    """The 210 lens was re-installed 3 deg away; it is still the same view of the same beam."""
-    names = {name for (_, phi), name in CER_LENS_SUBSYSTEMS.items() if phi in (160.8, 163.7)}
+@pytest.mark.parametrize('channel', range(1, N_CHANNELS + 1))
+def test_hfs_starts_at_the_first_channel_of_the_assumption(channel):
+    """The hfs assumption: tangential 30 and 210 chords numbered from HFS_FIRST_CHANNEL are hfs."""
+    core_30 = _cer_subsystem('TANGENTIAL', 318.1, channel)
+    core_210 = _cer_subsystem('TANGENTIAL', 163.7, channel)
 
-    assert names == {'T210c'}
+    if channel >= HFS_FIRST_CHANNEL:
+        assert core_30 == 'T30hfs' and core_210 == 'T210hfs'
+    else:
+        assert core_30 == 'T30c' and core_210 == 'T210c'
 
 
-def test_unknown_lens_gets_its_own_stable_group():
+@pytest.mark.parametrize('channel', range(1, N_CHANNELS + 1))
+def test_hfs_never_applies_to_330_or_vertical(channel):
+    """No hfs group exists for the 330 optics head or for the vertical system."""
+    assert _cer_subsystem('TANGENTIAL', 346.3, channel) == 'T330e'
+    assert _cer_subsystem('VERTICAL', 314.8, channel) == 'V330c'
+    assert _cer_subsystem('VERTICAL', 331.3, channel) == 'V330e'
+
+
+def test_beamid_angle_overrides_the_lens_angle():
+    """The beam the tree says a chord views names it, even when its lens says otherwise."""
+    assert _cer_subsystem('TANGENTIAL', 318.1, channel=1, beam_angle='330') == 'T330c'
+
+
+def test_beamid_angle_still_drives_the_hfs_assumption():
+    """A chord whose BEAMID names the 30 beam is hfs from HFS_FIRST_CHANNEL on, from any lens."""
+    assert _cer_subsystem('TANGENTIAL', 343.5, channel=20, beam_angle='30') == 'T30hfs'
+
+
+def test_edge_view_is_kept_even_when_beamid_disagrees_with_the_lens():
+    """The 330 optics head is an edge view by construction; a stray BEAMID does not move it."""
+    assert _cer_subsystem('TANGENTIAL', 346.3, channel=20, beam_angle='30') == 'T30e'
+
+
+def test_unknown_lens_gets_its_own_group():
     """A newly installed lens groups correctly and only reads less well."""
-    found = _cer_subsystem('TANGENTIAL', UNKNOWN_LENS_PHI)
+    found = _cer_subsystem('TANGENTIAL', 99.4, channel=1)
 
     assert found == 'Tlens099'
-    # Same lens, two chords: one group. A different lens: a different group.
-    assert _cer_subsystem('TANGENTIAL', UNKNOWN_LENS_PHI + 0.02) == found
-    assert _cer_subsystem('TANGENTIAL', UNKNOWN_LENS_PHI + 10.0) != found
-    # The subsystem letter still separates the tangential and vertical systems.
-    assert _cer_subsystem('VERTICAL', UNKNOWN_LENS_PHI) != found
+    assert _cer_subsystem('TANGENTIAL', 99.42, channel=1) == found
+    assert _cer_subsystem('VERTICAL', 99.4, channel=1) != found
 
 
 def test_missing_lens_angle_is_not_an_error():
     """A chord with no lens in the tree must not fail the load of every other chord."""
-    assert _cer_subsystem('TANGENTIAL', None) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='T')
-    assert _cer_subsystem('VERTICAL', None) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='V')
+    assert _cer_subsystem('TANGENTIAL', None, channel=1) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='T')
+    assert _cer_subsystem('VERTICAL', None, channel=1) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='V')
 
 
 # -----------------------------------------------------------------------------
-# Through the resolve-compose loop
+# BEAMID time traces
 # -----------------------------------------------------------------------------
 
-def _resolve_and_compose(shot: int, lens_angles: dict) -> dict:
-    """Run the resolve-fetch-compose loop against a synthetic tree.
+@pytest.mark.parametrize('samples,expected', [
+    ([b'030L', b'030R', b''], '30'),
+    ([b'330B'], '330'),
+    (['210L', '210R', '210L'], '210'),
+    ([b''], None),
+    ([], None),
+    (['garbage'], None),
+])
+def test_beam_angle_from_beamid(samples, expected):
+    assert _beam_angle_from_beamid(samples) == expected
+
+
+def test_side_letter_does_not_split_a_beam():
+    """L and R alternate within a shot; the subsystem must not follow them."""
+    samples = [b'030L'] * 5 + [b'030R'] * 3
+
+    assert _beam_angle_from_beamid(samples) == '30'
+
+
+# -----------------------------------------------------------------------------
+# Through the resolve-compose loop, with a synthetic tree
+# -----------------------------------------------------------------------------
+
+def _synthetic_tree(shot: int, channels: dict) -> dict:
+    """MDSplus-shaped data for a shot with the given channels.
 
     Parameters
     ----------
     shot : int
         Shot number the synthetic tree is keyed on.
-    lens_angles : dict
-        MDSplus subsystem -> {1-based channel number: LENS_PHI in degrees}. Exactly these
-        channels have data; every other channel is inactive.
+    channels : dict
+        MDSplus subsystem -> {1-based channel: (LENS_PHI, BEAMID samples or None)}.
+        None for the samples means the BEAMID node is absent for that channel; an empty list
+        means it is present but carries no samples.
 
     Returns
     -------
     dict
-        The composed identifier and description arrays.
+        Requirement key -> value, as fetch_requirements would return it.
     """
+    data = {}
+    for sub, members in channels.items():
+        time_lengths = np.zeros(N_CHANNELS, dtype=int)
+        beamid_names, beamid_lengths = [], []
+        for ch, (lens_phi, samples) in sorted(members.items()):
+            time_lengths[ch - 1] = 1000
+            data[(f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LENS_PHI', shot, 'IONS')] = (
+                np.array([lens_phi], dtype=np.float32)
+            )
+            if samples is None:
+                continue
+            name = f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}:BEAMID'
+            beamid_names.append(name.encode())
+            beamid_lengths.append(len(samples))
+            data[(name, shot, 'IONS')] = np.array(samples, dtype=object)
+        data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:TIME","LENGTH")', shot, 'IONS')] = time_lengths
+        data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:BEAMID","LENGTH")', shot, 'IONS')] = np.array(
+            beamid_lengths, dtype=int
+        )
+        data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:BEAMID","fullpath")', shot, 'IONS')] = np.array(
+            beamid_names, dtype=object
+        )
+    return data
+
+
+def _resolve_and_compose(shot: int, channels: dict) -> dict:
+    """Run the resolve-fetch-compose loop against a synthetic tree."""
     composer = ImasComposer()
     paths = ['charge_exchange.channel.identifier', 'charge_exchange.channel.description']
-
-    mds_data = {}
-    for sub in ('TANGENTIAL', 'VERTICAL'):
-        lengths = np.zeros(N_CHANNELS, dtype=int)
-        for ch, phi in lens_angles[sub].items():
-            lengths[ch - 1] = 1000
-            path = f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LENS_PHI'
-            mds_data[(path, shot, 'IONS')] = np.array([phi], dtype=np.float32)
-        mds_data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:TIME","LENGTH")', shot, 'IONS')] = lengths
+    tree = _synthetic_tree(shot, channels)
 
     raw_data = {}
     for _ in range(10):
@@ -136,172 +205,108 @@ def _resolve_and_compose(shot: int, lens_angles: dict) -> dict:
         if all(status.values()):
             break
         for requirement in requirements:
-            raw_data[requirement.as_key()] = mds_data[requirement.as_key()]
+            raw_data[requirement.as_key()] = tree[requirement.as_key()]
     else:
         pytest.fail(f'Could not resolve {paths} for shot {shot}')
 
     return composer.compose(paths, shot, raw_data)
 
 
-def test_description_is_aligned_with_identifier():
+def test_description_uses_beamid_and_is_aligned_with_identifier():
     """Descriptions come back per active channel, in the order the identifiers do."""
-    lens_angles = {
-        'TANGENTIAL': {1: 318.1, 10: 346.3, 26: 318.1, 35: 318.1, 50: 343.5},
-        'VERTICAL': {3: 314.8, 9: 331.3, 30: 331.3},
+    channels = {
+        'TANGENTIAL': {
+            1: (318.1, [b'030L', b'030R']),
+            10: (346.3, [b'330L']),
+            26: (163.7, [b'210L']),
+            50: (318.1, [b'030L']),
+        },
+        'VERTICAL': {
+            3: (314.8, [b'330R']),
+            30: (331.3, None),
+        },
     }
 
-    composed = _resolve_and_compose(MODERN_SHOT, lens_angles)
+    composed = _resolve_and_compose(MODERN_SHOT, channels)
 
     assert composed['charge_exchange.channel.identifier'].tolist() == [
-        'T01', 'T10', 'T26', 'T35', 'T50', 'V03', 'V09', 'V30',
+        'T01', 'T10', 'T26', 'T50', 'V03', 'V30',
     ]
     assert composed['charge_exchange.channel.description'].tolist() == [
-        'T30c', 'T330e', 'T30c', 'T30c', 'T30m', 'V330m', 'V330e', 'V330e',
+        'T30c', 'T330e', 'T210hfs', 'T30hfs', 'V330c', 'V330e',
     ]
 
 
-def test_channels_behind_one_lens_share_a_subsystem():
-    """The subsystem is a partition by lens: one lens, one group, whatever the channel number."""
-    lens_angles = {'TANGENTIAL': {ch: 318.1 for ch in (1, 20, 33, 56)}, 'VERTICAL': {}}
-
-    composed = _resolve_and_compose(MODERN_SHOT, lens_angles)
-
-    assert set(composed['charge_exchange.channel.description'].tolist()) == {'T30c'}
-
-
-def test_description_does_not_depend_on_the_shot():
-    """The same optics must give the same name on any shot, or calibrations stop transferring.
-
-    The table this replaced keyed the subsystem on the channel number and the shot, so these
-    two shots grouped the same channels differently.
-    """
-    lens_angles = {
-        'TANGENTIAL': {1: 318.1, 4: 343.5, 26: 318.1, 38: 163.7},
-        'VERTICAL': {5: 314.8, 25: 331.3},
+def test_shot_without_beamid_falls_back_to_the_lens():
+    """Older shots carry no BEAMID; the lens still names the subsystem and nothing fails."""
+    channels = {
+        'TANGENTIAL': {1: (318.1, None), 4: (343.5, None), 9: (346.3, None)},
+        'VERTICAL': {5: (314.8, None)},
     }
 
-    old = _resolve_and_compose(OLD_SHOT, lens_angles)
-    modern = _resolve_and_compose(MODERN_SHOT, lens_angles)
+    composed = _resolve_and_compose(MODERN_SHOT, channels)
 
-    assert old['charge_exchange.channel.description'].tolist() == [
-        'T30c', 'T30m', 'T30c', 'T210c', 'V330m', 'V330e',
+    assert composed['charge_exchange.channel.description'].tolist() == [
+        'T30c', 'T30m', 'T330e', 'V330c',
     ]
-    assert (old['charge_exchange.channel.description']
-            == modern['charge_exchange.channel.description']).all()
+
+
+def test_beamid_node_with_no_samples_falls_back_to_the_lens():
+    """A BEAMID node that exists but holds no beam sample must not blank the angle."""
+    channels = {'TANGENTIAL': {1: (318.1, []), 9: (346.3, [b''])}, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels)
+
+    assert composed['charge_exchange.channel.description'].tolist() == ['T30c', 'T330e']
+
+
+def test_beamid_is_read_per_channel_on_a_mixed_shot():
+    """Some channels carry BEAMID and some do not; each is named from what it has."""
+    channels = {
+        'TANGENTIAL': {1: (318.1, [b'030L']), 4: (343.5, None), 17: (318.1, [b'030R'])},
+        'VERTICAL': {},
+    }
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels)
+
+    assert composed['charge_exchange.channel.description'].tolist() == [
+        'T30c', 'T30m', 'T30hfs',
+    ]
 
 
 # -----------------------------------------------------------------------------
-# Verification against the CER geometry the mapper never reads
+# Verification against the tree
 # -----------------------------------------------------------------------------
 
-# Shots covering every lens layout. BEAM_ORDER is absent from roughly one shot in six, so a
-# shot that carries none is skipped rather than failed.
 VERIFICATION_SHOTS = [205000, 200000, 185000, 175000, 160000, 150000, 140000]
 
-# Radial bands of the three views, in metres, as the innermost radius at which the chords of
-# a lens cross the beam. DIII-D's geometric major radius is R0 = 1.6955 m, so a 'c' view
-# reaches the high field side. The bands are open between 1.70 and 2.10 m, where no lens of
-# any layout falls.
-VIEW_RADIUS_BANDS = {'c': (0.0, 1.70), 'm': (1.70, 2.10), 'e': (2.10, 3.00)}
 
-
-def _beam_angle(beam: str) -> str:
-    """Toroidal angle of a beam from its BEAM_ORDER name, e.g. '30LT' -> '30'."""
-    return beam.strip().rstrip('T').rstrip('LR')
-
-
-@pytest.fixture(scope='module')
-def cer_geometry():
-    """Beams and beam intersection radii of every lens, per shot, straight from CALIBRATION.
-
-    Returns
-    -------
-    dict
-        shot -> lens name -> {'beams': set of beam angles, 'radii': list of radii in m}.
-        A shot carrying no BEAM_ORDER is left out; see VERIFICATION_SHOTS.
-    """
+@pytest.mark.requires_mdsplus
+@pytest.mark.parametrize('shot', VERIFICATION_SHOTS)
+def test_beamid_agrees_with_the_lens_table(shot):
+    """Where the tree names a beam for a chord, it is the beam the lens table gives its lens."""
     import MDSplus
 
-    geometry = {}
-    for shot in VERIFICATION_SHOTS:
-        connection = MDSplus.Connection('atlas.gat.com')
-        connection.openTree('IONS', shot)
-        try:
-            beam_order = [beam.strip().decode() for beam in
-                          connection.get('\\IONS::TOP.CER.CALIBRATION.BEAM_ORDER').data()]
-        except MDSplus.MdsException:
-            continue
+    connection = MDSplus.Connection('atlas.gat.com')
+    connection.openTree('IONS', shot)
+    checked, disagreements = 0, []
+    for sub in ('TANGENTIAL', 'VERTICAL'):
+        letter = SUB_LETTER[sub]
+        for ch in range(1, N_CHANNELS + 1):
+            try:
+                lens_phi = float(np.atleast_1d(
+                    connection.get(f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LENS_PHI').data())[0])
+                samples = np.atleast_1d(
+                    connection.get(f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}:BEAMID').data())
+            except Exception:
+                continue
+            angle = _beam_angle_from_beamid(samples)
+            key = (letter, round(lens_phi, LENS_PHI_DECIMALS))
+            if angle is None or key not in CER_LENS_VIEWS:
+                continue
+            checked += 1
+            if angle != CER_LENS_VIEWS[key][0]:
+                disagreements.append(f'{letter}{ch:02d} lens {key[1]} views {angle}')
 
-        lenses = {}
-        for sub in ('TANGENTIAL', 'VERTICAL'):
-            for ch in range(1, N_CHANNELS + 1):
-                path = f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}'
-                try:
-                    lens_phi = float(np.atleast_1d(connection.get(path + ':LENS_PHI').data())[0])
-                    beam_geometry = np.atleast_1d(connection.get(path + ':BEAMGEOMETRY').data())
-                    plasma_r = np.atleast_1d(connection.get(path + ':PLASMA_R').data())
-                except MDSplus.MdsException:
-                    continue
-                # A chord with no positive geometric factor is not calibrated against any
-                # beam for this shot, so it says nothing about which beam its lens views.
-                if not np.any(beam_geometry > 0):
-                    continue
-                viewed = int(np.argmax(beam_geometry))
-                lens = lenses.setdefault(_cer_subsystem(sub, lens_phi),
-                                         {'beams': set(), 'radii': []})
-                lens['beams'].add(_beam_angle(beam_order[viewed]))
-                lens['radii'].append(float(plasma_r[viewed]))
-        geometry[shot] = lenses
-
-    if not geometry:
-        pytest.skip('no verification shot carries BEAM_ORDER')
-    return geometry
-
-
-@pytest.mark.requires_mdsplus
-def test_every_lens_is_in_the_table(cer_geometry):
-    """A lens the table does not know would be named after its angle and read poorly."""
-    for shot, lenses in sorted(cer_geometry.items()):
-        unknown = set(lenses) - set(CER_LENS_SUBSYSTEMS.values())
-
-        assert not unknown, f'shot {shot} has lenses the table does not know: {sorted(unknown)}'
-
-
-@pytest.mark.requires_mdsplus
-def test_each_lens_views_the_beam_its_name_gives(cer_geometry):
-    """The beam angle in the name, checked against BEAMGEOMETRY, which the mapper never reads."""
-    for shot, lenses in sorted(cer_geometry.items()):
-        for name, lens in sorted(lenses.items()):
-            assert lens['beams'] == {name[1:-1]}, \
-                f'{name} views beam(s) {sorted(lens["beams"])} at shot {shot}'
-
-
-@pytest.mark.requires_mdsplus
-def test_no_lens_reaches_inboard_of_its_view_band(cer_geometry):
-    """An 'e' view must stay at the edge and an 'm' view outboard of the axis, on every shot.
-
-    One-sided on purpose: a shot where few of a lens's chords are installed can only raise
-    the innermost radius, never lower it, so only the inboard bound holds shot by shot.
-    """
-    for shot, lenses in sorted(cer_geometry.items()):
-        for name, lens in sorted(lenses.items()):
-            low, _ = VIEW_RADIUS_BANDS[name[-1]]
-            innermost = min(lens['radii'])
-
-            assert innermost >= low, \
-                f'{name} reaches R = {innermost:.2f} m at shot {shot}, inboard of its band'
-
-
-@pytest.mark.requires_mdsplus
-def test_each_view_reaches_into_its_band(cer_geometry):
-    """The deepest reach of a lens over all shots falls in the band its view letter gives."""
-    deepest = {}
-    for lenses in cer_geometry.values():
-        for name, lens in lenses.items():
-            deepest[name] = min(deepest.get(name, np.inf), min(lens['radii']))
-
-    for name, innermost in sorted(deepest.items()):
-        low, high = VIEW_RADIUS_BANDS[name[-1]]
-
-        assert low <= innermost <= high, \
-            f'{name} reaches R = {innermost:.2f} m, outside the band of view {name[-1]!r}'
+    assert checked, f'shot {shot} carries no BEAMID to check'
+    assert not disagreements, f'shot {shot}: {disagreements}'
