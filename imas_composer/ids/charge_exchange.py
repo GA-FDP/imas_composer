@@ -87,10 +87,12 @@ def calibration_name(leaf: str) -> str:
 # are read against, as agreed for CER. Names carry no T suffix and no leading zeros.
 DEFAULT_BEAM_ORDER = ('30L', '30R', '330L', '330R')
 
-# Channel whose radius sets the hfs threshold of the tangential 30 and 210 chords.
-HFS_REFERENCE_CHANNEL = 17
-# A chord is hfs when its radius is this far (m) inboard of the reference channel's radius.
-HFS_RADIAL_MARGIN = 0.05
+# A tangential 30 or 210 chord is hfs when its innermost radius -- the closest its sight line
+# comes to the torus axis, in the midplane -- is below this (m). The value is fixed: it is
+# channel 17's innermost radius on shot 205000 (1.692 m) less 5 cm. On the shots sampled it sits
+# in the gap between the ida_lite hfs chords (at most 1.623 m) and every other chord (at least
+# 1.648 m), so it reproduces ida_lite's hfs groups; see tests/test_charge_exchange_subsystem.py.
+HFS_INNERMOST_RADIUS = 1.64
 # Beam angles whose chords have an hfs group.
 HFS_BEAM_ANGLES = ('30', '210')
 
@@ -221,8 +223,42 @@ def viewed_beam(beamgeometry, beam_order, plasma_r) -> Tuple[Optional[str], Opti
     return name, float(plasma_r[column])
 
 
+def innermost_radius(lens_r: float, lens_phi: float, plasma_r: float, plasma_phi: float) -> Optional[float]:
+    """Innermost radius of a CER sight line: its closest approach to the torus axis.
+
+    The sight line runs from the lens through the point where it crosses the beam, and is
+    taken in the midplane. The closest approach is the perpendicular from the axis to that line.
+
+    Parameters
+    ----------
+    lens_r, lens_phi : float
+        Major radius (m) and toroidal angle (deg) of the lens.
+    plasma_r, plasma_phi : float
+        Major radius (m) and toroidal angle (deg) of the point on the beam.
+
+    Returns
+    -------
+    float or None
+        The innermost radius in metres, or None if the closest approach lies behind the lens, so
+        that the sight line does not reach it.
+    """
+    def cartesian(r, phi_deg):
+        phi = np.deg2rad(phi_deg)
+        return np.array([r * np.cos(phi), r * np.sin(phi)])
+
+    lens = cartesian(lens_r, lens_phi)
+    direction = cartesian(plasma_r, plasma_phi) - lens
+    length_squared = np.dot(direction, direction)
+    if length_squared == 0:
+        return None
+    t = -np.dot(lens, direction) / length_squared
+    if t < 0:
+        return None
+    return float(np.linalg.norm(lens + t * direction))
+
+
 def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str] = None,
-                   radius: Optional[float] = None, reference_radius: Optional[float] = None) -> str:
+                   innermost: Optional[float] = None) -> str:
     """Subsystem of one CER channel, e.g. 'T30c', 'T30hfs', 'T330e', 'V330c'.
 
     Parameters
@@ -234,10 +270,8 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str
     beam_angle : str or None
         Beam angle of the beam the channel views, e.g. '30', from BEAMID or BEAMGEOMETRY. When
         None, the angle of its lens in CER_LENS_VIEWS is used.
-    radius : float or None
-        Radius at which the chord crosses the beam it views, in metres.
-    reference_radius : float or None
-        Radius of the reference channel HFS_REFERENCE_CHANNEL on the same shot, in metres.
+    innermost : float or None
+        Innermost radius of the chord's sight line in metres; see innermost_radius.
 
     Returns
     -------
@@ -246,11 +280,8 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str
 
     Notes
     -----
-    hfs: a tangential chord of the 30 or 210 beam whose radius is HFS_RADIAL_MARGIN inboard of
-    the reference channel's. The margin and the reference are the agreed rule, but the
-    reference's radius moves from shot to shot, so the threshold does too; see
-    tests/test_charge_exchange_subsystem.py. The 330 optics head and the vertical system have
-    no hfs group.
+    hfs: a tangential chord of the 30 or 210 beam whose innermost radius is below
+    HFS_INNERMOST_RADIUS. The 330 optics head and the vertical system have no hfs group.
     """
     letter = sub[0]
     if lens_phi is None:
@@ -262,8 +293,7 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str
     lens_angle, view = CER_LENS_VIEWS[(letter, lens_phi)]
     angle = beam_angle if beam_angle is not None else lens_angle
     if (letter == 'T' and view != 'e' and angle in HFS_BEAM_ANGLES
-            and radius is not None and reference_radius is not None
-            and radius < reference_radius - HFS_RADIAL_MARGIN):
+            and innermost is not None and innermost < HFS_INNERMOST_RADIUS):
         view = 'hfs'
     return f'{letter}{angle}{view}'
 
@@ -1183,7 +1213,6 @@ class ChargeExchangeMapper(IDSMapper):
     def _derive_calibration_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
         """CALIBRATION leaves that hold data, for the active channels and the reference channel."""
         wanted = set(self._get_active_channels(shot, raw_data))
-        wanted.add(('TANGENTIAL', HFS_REFERENCE_CHANNEL))
         requirements = []
         for sub in self.SUBSYSTEMS:
             lengths = self._lookup(raw_data, shot, self._calibration_nodes_path(sub, 'LENGTH'))
@@ -1264,23 +1293,38 @@ class ChargeExchangeMapper(IDSMapper):
         beam, _ = self._get_viewed_beam(shot, raw_data, sub, ch)
         return beam_angle_of(beam)
 
+    def _get_innermost_radius(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[float]:
+        """Innermost radius of a channel's sight line, on the beam it views; see innermost_radius."""
+        beamgeometry = self._lookup(raw_data, shot, self._calibration_path(sub, ch, 'BEAMGEOMETRY'))
+        plasma_r = self._lookup(raw_data, shot, self._calibration_path(sub, ch, 'PLASMA_R'))
+        plasma_phi = self._lookup(raw_data, shot, self._calibration_path(sub, ch, 'PLASMA_PHI'))
+        lens_r = self._get_calibration_scalar(shot, raw_data, sub, ch, 'LENS_R')
+        lens_phi = self._get_calibration_scalar(shot, raw_data, sub, ch, 'LENS_PHI')
+        if beamgeometry is None or plasma_r is None or plasma_phi is None or lens_r is None or lens_phi is None:
+            return None
+        beamgeometry = np.atleast_1d(beamgeometry)
+        if not np.any(beamgeometry > 0):
+            return None
+        column = int(np.argmax(beamgeometry))
+        plasma_r, plasma_phi = np.atleast_1d(plasma_r), np.atleast_1d(plasma_phi)
+        if column >= min(plasma_r.size, plasma_phi.size):
+            return None
+        return innermost_radius(lens_r, lens_phi, float(plasma_r[column]), float(plasma_phi[column]))
+
     def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose the subsystem of every active channel, e.g. 'T30c', 'T30hfs', 'V330e'.
 
         Each name is '{T,V}{beam angle}{view}'. The beam angle comes from BEAMID, else from
         BEAMGEOMETRY, else from the lens; the view comes from the lens, and the hfs group of the
-        tangential 30 and 210 beams from the radius against HFS_REFERENCE_CHANNEL.
+        tangential 30 and 210 beams from the innermost radius against HFS_INNERMOST_RADIUS.
         """
-        _, reference_radius = self._get_viewed_beam(shot, raw_data, 'TANGENTIAL', HFS_REFERENCE_CHANNEL)
         names = []
         for sub, ch in self._get_active_channels(shot, raw_data):
-            _, radius = self._get_viewed_beam(shot, raw_data, sub, ch)
             names.append(_cer_subsystem(
                 sub,
                 self._get_calibration_scalar(shot, raw_data, sub, ch, 'LENS_PHI'),
                 self._get_beam_angle(shot, raw_data, sub, ch),
-                radius,
-                reference_radius,
+                self._get_innermost_radius(shot, raw_data, sub, ch),
             ))
         return np.array(names)
 

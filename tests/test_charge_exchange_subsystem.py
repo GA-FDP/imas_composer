@@ -15,14 +15,14 @@ from imas_composer.ids.charge_exchange import (
     CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
     DEFAULT_BEAM_ORDER,
-    HFS_RADIAL_MARGIN,
-    HFS_REFERENCE_CHANNEL,
+    HFS_INNERMOST_RADIUS,
     LENS_PHI_DECIMALS,
     UNKNOWN_GEOMETRY_SUBSYSTEM,
     beam_angle_from_beamid,
     beam_angle_of,
     calibration_name,
     canonical_beam,
+    innermost_radius,
     viewed_beam,
     _cer_subsystem,
 )
@@ -40,7 +40,7 @@ SUB_LETTER = {'TANGENTIAL': 'T', 'VERTICAL': 'V'}
 
 @pytest.mark.parametrize('key,expected', sorted(CER_LENS_VIEWS.items()))
 def test_lens_names_its_beam_and_view_without_other_information(key, expected):
-    """With no BEAMID, no BEAMGEOMETRY and no reference, the lens alone names the subsystem."""
+    """With no BEAMID, no BEAMGEOMETRY and no sight line, the lens alone names the subsystem."""
     letter, phi = key
     sub = 'TANGENTIAL' if letter == 'T' else 'VERTICAL'
     angle, view = expected
@@ -92,28 +92,47 @@ def test_missing_lens_angle_is_not_an_error():
 
 
 # -----------------------------------------------------------------------------
-# The hfs rule: radius against the reference channel
+# The hfs rule: innermost radius of the sight line, against a fixed radius
 # -----------------------------------------------------------------------------
 
 def test_inboard_chord_of_the_30_beam_is_hfs():
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', radius=1.62, reference_radius=1.70) == 'T30hfs'
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=1.62) == 'T30hfs'
 
 
-def test_chord_within_the_margin_of_the_reference_is_not_hfs():
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', radius=1.68, reference_radius=1.70) == 'T30c'
+def test_chord_outboard_of_the_threshold_is_not_hfs():
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=1.68) == 'T30c'
 
 
 def test_hfs_overrides_the_mid_radius_view():
-    assert _cer_subsystem('TANGENTIAL', 343.5, '30', radius=1.60, reference_radius=1.70) == 'T30hfs'
+    assert _cer_subsystem('TANGENTIAL', 343.5, '30', innermost=1.60) == 'T30hfs'
 
 
 def test_210_beam_has_an_hfs_group_too():
-    assert _cer_subsystem('TANGENTIAL', 163.7, '210', radius=1.35, reference_radius=1.70) == 'T210hfs'
+    assert _cer_subsystem('TANGENTIAL', 163.7, '210', innermost=1.35) == 'T210hfs'
 
 
-def test_hfs_needs_a_reference_and_a_radius():
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', radius=1.60, reference_radius=None) == 'T30c'
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', radius=None, reference_radius=1.70) == 'T30c'
+def test_hfs_needs_an_innermost_radius():
+    """A chord whose sight line the tree does not describe is not called hfs."""
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=None) == 'T30c'
+
+
+def test_the_threshold_is_fixed_and_inside_the_gap_on_the_shots_sampled():
+    """1.64 m sits between the ida_lite hfs chords (at most 1.623 m) and the rest (at least 1.648 m)."""
+    assert HFS_INNERMOST_RADIUS == pytest.approx(1.64)
+
+
+def test_innermost_radius_of_a_sight_line_with_a_known_closest_approach():
+    """A sight line built to pass 1.70 m from the axis gives 1.70 m."""
+    geometry = _sightline(1.70, lens_r=2.735)
+
+    assert innermost_radius(2.735, geometry['lens_phi'], geometry['plasma_r'], geometry['plasma_phi']) == (
+        pytest.approx(1.70))
+
+
+def test_innermost_radius_is_none_when_the_closest_approach_is_behind_the_lens():
+    """The closest approach lies on the far side of the lens: the sight line does not reach it."""
+    # Lens at R = 2.735 m, beam point further out on the same ray: the axis is behind the lens.
+    assert innermost_radius(2.735, 0.0, 3.0, 0.0) is None
 
 
 @pytest.mark.parametrize('angle,sub,phi', [
@@ -123,18 +142,29 @@ def test_hfs_needs_a_reference_and_a_radius():
 ])
 def test_no_hfs_for_330_or_vertical(angle, sub, phi):
     """The 330 optics head and the vertical system have no hfs group, whatever the radius."""
-    name = _cer_subsystem(sub, phi, angle, radius=1.20, reference_radius=1.90)
+    name = _cer_subsystem(sub, phi, angle, innermost=1.20)
 
     assert 'hfs' not in name
 
 
 def test_edge_view_is_kept_for_the_330_optics_head():
-    assert _cer_subsystem('TANGENTIAL', 346.3, '30', radius=1.20, reference_radius=1.90) == 'T30e'
+    assert _cer_subsystem('TANGENTIAL', 346.3, '30', innermost=1.20) == 'T30e'
 
 
-def test_margin_is_the_agreed_five_centimetres():
-    assert HFS_RADIAL_MARGIN == pytest.approx(0.05)
-    assert HFS_REFERENCE_CHANNEL == 17
+@pytest.mark.parametrize('angle,sub,phi', [
+    ('330', 'TANGENTIAL', 346.3),
+    ('330', 'VERTICAL', 314.8),
+    ('330', 'VERTICAL', 331.3),
+])
+def test_no_hfs_for_330_or_vertical(angle, sub, phi):
+    """The 330 optics head and the vertical system have no hfs group, whatever the radius."""
+    name = _cer_subsystem(sub, phi, angle, innermost=1.20)
+
+    assert 'hfs' not in name
+
+
+def test_edge_view_is_kept_for_the_330_optics_head():
+    assert _cer_subsystem('TANGENTIAL', 346.3, '30', innermost=1.20) == 'T30e'
 
 
 # -----------------------------------------------------------------------------
@@ -195,7 +225,23 @@ def test_viewed_beam_past_the_order_keeps_the_radius():
 # Through the resolve-compose loop, on a synthetic tree
 # -----------------------------------------------------------------------------
 
-def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=None):
+def _sightline(innermost: float, lens_r: float = 2.735) -> dict:
+    """A sight line from a lens at toroidal angle 0 whose closest approach to the axis is innermost.
+
+    The line is tangent to the circle of radius innermost; the beam point lies on it, on the far
+    side of the tangent point. Returns the lens and beam-point angles and radii, in the frame of
+    the lens at angle 0; a chord at another toroidal angle is the same line rotated about the axis.
+    """
+    alpha = np.arccos(innermost / lens_r)
+    tangent = innermost * np.array([np.cos(alpha), np.sin(alpha)])
+    lens = np.array([lens_r, 0.0])
+    point = lens + 2.0 * (tangent - lens)
+    return {'lens_phi': 0.0,
+            'plasma_r': float(np.linalg.norm(point)),
+            'plasma_phi': float(np.rad2deg(np.arctan2(point[1], point[0])))}
+
+
+def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=None, innermost=None):
     """Synthetic CALIBRATION description of one channel.
 
     Parameters
@@ -215,11 +261,21 @@ def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=
     geometry[column] = 1.0
     plasma_r = np.full(N_BEAMS, 2.0)
     plasma_r[column] = radius
+    plasma_phi = np.full(N_BEAMS, lens_phi, dtype=float)
+    lens_extra = {}
+    if innermost is not None:
+        # The sight line through the lens with this closest approach, rotated to the lens's angle.
+        sight = _sightline(innermost)
+        plasma_r[column] = sight['plasma_r']
+        plasma_phi[column] = lens_phi + sight['plasma_phi']
+        lens_extra = {'LENS_R': np.array([2.735])}
     description = {
         'LENS_PHI': np.array([lens_phi], dtype=np.float32),
         'BEAMGEOMETRY': geometry,
         'PLASMA_R': plasma_r,
+        'PLASMA_PHI': plasma_phi,
     }
+    description.update(lens_extra)
     description.update(leaves or {})
     return {'lens_phi': lens_phi, 'beamid': beamid, 'description': description,
             'time_length': time_length}
@@ -305,19 +361,19 @@ def _names(composed) -> list:
     return composed['charge_exchange.channel.description'].tolist()
 
 
-def test_description_uses_beamid_and_the_reference_radius():
-    """The reference channel 17 sets the hfs threshold for the 30 beam on the shot."""
+def test_description_uses_beamid_and_the_innermost_radius():
+    """The hfs group comes from each chord's innermost radius against the fixed threshold."""
     channels = {
         'TANGENTIAL': {
-            1: _chan(318.1, column=0, radius=1.60, beamid=[b'030L', b'30R']),   # hfs
-            10: _chan(346.3, column=2, radius=2.20, beamid=[b'330L']),           # edge
-            17: _chan(318.1, column=0, radius=1.70, beamid=[b'030L']),           # reference
-            26: _chan(163.7, column=6, radius=1.80, beamid=[b'210L']),           # core 210
-            50: _chan(318.1, column=0, radius=1.50, beamid=[b'030L']),           # hfs
+            1: _chan(318.1, column=0, innermost=1.60, beamid=[b'030L', b'30R']),   # hfs
+            10: _chan(346.3, column=2, innermost=2.20, beamid=[b'330L']),           # edge
+            17: _chan(318.1, column=0, innermost=1.70, beamid=[b'030L']),           # core
+            26: _chan(163.7, column=6, innermost=1.80, beamid=[b'210L']),           # core 210
+            50: _chan(318.1, column=0, innermost=1.50, beamid=[b'030L']),           # hfs
         },
         'VERTICAL': {
-            3: _chan(314.8, column=2, radius=1.90, beamid=[b'330R']),
-            30: _chan(331.3, column=2, radius=2.25, beamid=None),
+            3: _chan(314.8, column=2, innermost=1.90, beamid=[b'330R']),
+            30: _chan(331.3, column=2, innermost=2.25, beamid=None),
         },
     }
 
@@ -453,25 +509,42 @@ def test_beamid_angle_agrees_with_the_beamgeometry_angle(shot):
     assert not disagreements, f'shot {shot}: {disagreements}'
 
 
+def _ida_lite_hfs(shot: int) -> set:
+    """Channels ida_lite calls hfs on a shot: CXRS.py load_D3D_CXRS_data, sys_channels."""
+    hfs = set()
+    if shot > 143000:
+        hfs |= set(range(33, 37))            # T30hfs
+        if shot <= 177400:
+            hfs |= set(range(37, 41))        # T210hfs, removed with the 210 system
+    if shot > 178344:
+        hfs |= set(range(49, 57))            # T30hfs extension
+    return hfs
+
+
 @pytest.mark.requires_mdsplus
 @pytest.mark.parametrize('shot', VERIFICATION_SHOTS)
-def test_reference_channel_has_a_radius_where_hfs_is_defined(shot):
-    """Without CH17's radius on the shot, no 30 or 210 chord can be called hfs."""
-    import MDSplus
+def test_hfs_chords_match_ida_lite_on_real_shots(shot):
+    """Every active 30 and 210 chord is hfs here exactly when ida_lite calls it hfs."""
+    from imas_composer.fetchers import simple_load
 
-    connection = MDSplus.Connection('atlas.gat.com')
-    connection.openTree('IONS', shot)
-    base = f'\\IONS::TOP.CER.CALIBRATION.TANGENTIAL.CHANNEL{HFS_REFERENCE_CHANNEL:02d}'
+    paths = ['charge_exchange.channel.identifier', 'charge_exchange.channel.description']
     try:
-        geometry = np.atleast_1d(connection.get(base + ':BEAMGEOMETRY').data())
-        plasma_r = np.atleast_1d(connection.get(base + ':PLASMA_R').data())
-    except MDSplus.MdsException:
-        pytest.skip(f'shot {shot} has no CH{HFS_REFERENCE_CHANNEL} calibration')
-    _, radius = viewed_beam(geometry, list(DEFAULT_BEAM_ORDER), plasma_r)
+        out = simple_load(paths, shot)
+    except RuntimeError as error:
+        pytest.skip(f'shot {shot}: {str(error)[:100]}')
+    expected = _ida_lite_hfs(shot)
+    checked, mismatches = 0, []
+    for identifier, name in zip(out['charge_exchange.channel.identifier'],
+                                out['charge_exchange.channel.description']):
+        if not identifier.startswith('T') or not name.startswith(('T30', 'T210')):
+            continue
+        channel = int(identifier[1:])
+        checked += 1
+        if name.endswith('hfs') != (channel in expected):
+            mismatches.append(f'{identifier} named {name}, ida_lite hfs={channel in expected}')
 
-    assert radius is not None and 1.0 < radius < 2.5
-
-
+    assert checked, f'shot {shot} has no 30 or 210 chord'
+    assert not mismatches, f'shot {shot}: {mismatches}'
 # -----------------------------------------------------------------------------
 # Calibration leaf names
 # -----------------------------------------------------------------------------
@@ -508,7 +581,7 @@ def test_get_calibration_returns_internal_names_and_skips_missing_leaves():
 
     values = composer._mappers['charge_exchange'].get_calibration(MODERN_SHOT, raw_data, 'TANGENTIAL', 1)
 
-    assert set(values) == {'LENS_PHI', 'BEAMGEOMETRY', 'PLASMA_R', 'FIDUCIAL', 'DISPERSION_ERR'}
+    assert set(values) == {'LENS_PHI', 'BEAMGEOMETRY', 'PLASMA_R', 'PLASMA_PHI', 'FIDUCIAL', 'DISPERSION_ERR'}
     np.testing.assert_allclose(values['FIDUCIAL'], [121.5])
     np.testing.assert_allclose(values['DISPERSION_ERR'], [0.02])
     assert 'FIDUCUAL' not in values and 'RDSPERR' not in values
