@@ -37,8 +37,8 @@ fields:
   - channel.beam_intersection.r
   - channel.beam_intersection.z
   - channel.beam_intersection.phi
-# BEAMID per channel as beam names ('30L', '330B', '' for no beam), strings so that nothing
-# averages over them, with TIME in seconds as its time. Kept only where the two have the same length.
+# BEAMID per channel as beam names ('30L', '330B'), strings so that nothing averages over
+# them: the non-empty BEAMID samples, which are one per TIME sample. TIME in seconds is channel.beamid.time.
   - channel.beamid.data
   - channel.beamid.time
   - channel.position.r.data

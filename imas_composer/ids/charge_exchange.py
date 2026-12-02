@@ -1334,19 +1334,32 @@ class ChargeExchangeMapper(IDSMapper):
         return self.get_calibration(shot, raw_data, sub, ch)
 
     def _beamid_aligned(self, shot: int, raw_data: dict, sub: str, ch: int):
-        """BEAMID names and their times for one channel, or two empty lists.
+        """BEAMID beam names and TIME for one channel, aligned sample by sample.
 
-        Both are kept only when the tree gives both and they have the same length. Where they
-        do not -- BEAMID on 160000, 150000 and 140000, and channels with a one-sample BEAMID and
-        no TIME -- neither is kept: pairing them would put a beam against the wrong time.
+        BEAMID holds one entry per TIME sample, and '' where the beam was not recorded. Its
+        non-empty entries are exactly the TIME samples -- checked on every active channel of the
+        shots sampled -- so the blank entries are dropped and the rest paired with TIME. A channel
+        with no beam at all, or a length that does not match, gets two empty lists.
+
+        Raises
+        ------
+        ValueError
+            If a non-empty BEAMID sample does not name a beam, so that it cannot be kept as one.
         """
         samples = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
         time = self._lookup(raw_data, shot, self._time_seconds_path(sub, ch))
         if samples is None or time is None:
             return [], []
-        names = [canonical_beam(sample) or '' for sample in np.atleast_1d(samples)]
+        names = []
+        for sample in np.atleast_1d(samples):
+            if not _as_text(sample).strip():
+                continue
+            name = canonical_beam(sample)
+            if name is None:
+                raise ValueError(f'BEAMID of {sub[0]}{ch:02d} has sample {_as_text(sample)!r}, not a beam')
+            names.append(name)
         time = np.atleast_1d(time)
-        if len(names) != time.size:
+        if not names or len(names) != time.size:
             return [], []
         return names, time
 

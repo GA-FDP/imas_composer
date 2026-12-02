@@ -254,7 +254,8 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
             beamid_lengths.append(len(spec['beamid']))
             data[(name, shot, 'IONS')] = np.array(spec['beamid'], dtype=object)
             # TIME of the channel in ms; the composer asks for it in seconds. Same length as BEAMID.
-            length = spec['time_length'] or len(spec['beamid'])
+            # BEAMID has one entry per TIME sample, blank where no beam was recorded.
+            length = spec['time_length'] or sum(1 for name in spec['beamid'] if name)
             time_ms = np.linspace(300.0, 4200.0, length)
             data[(f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}.TIME/1000', shot, 'IONS')] = time_ms / 1000.0
         data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:TIME","LENGTH")', shot, 'IONS')] = time_lengths
@@ -537,8 +538,8 @@ def test_every_loaded_leaf_exists_in_the_tree():
 # Beam index, lens, per-beam calibration and BEAMID as integers
 # -----------------------------------------------------------------------------
 
-def test_beamid_is_a_string_per_sample_and_never_averaged_over():
-    """BEAMID comes out as beam names: canonical strings, '' for no beam, '330B' for both."""
+def test_beamid_keeps_only_the_recorded_samples_as_beam_names():
+    """Blank BEAMID entries are not samples; the rest are canonical strings, '330B' for both."""
     channels = {'TANGENTIAL': {
         1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'', b'330B']),
         9: _chan(346.3, radius=2.2, beamid=None),
@@ -548,12 +549,12 @@ def test_beamid_is_a_string_per_sample_and_never_averaged_over():
                                     paths=['charge_exchange.channel.beamid.data'])
     data = composed['charge_exchange.channel.beamid.data']
 
-    assert [list(row) for row in data] == [['30L', '30R', '', '330B'], []]
+    assert [list(row) for row in data] == [['30L', '30R', '330B'], []]
     assert all(isinstance(name, str) for row in data for name in row)
 
 
 def test_beamid_and_time_of_different_lengths_are_both_left_out():
-    """Pairing a beam with the wrong time is worse than leaving the channel without BEAMID."""
+    """A count of recorded beam samples that differs from TIME is not paired with it."""
     channels = {'TANGENTIAL': {
         1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'330B'], time_length=2),
     }, 'VERTICAL': {}}
@@ -637,6 +638,34 @@ def test_beam_order_is_written_canonically():
 
     assert composed['charge_exchange.beam_order'].tolist() == [
         '30L', '30R', '330L', '330R', '150L', '150R', '210L', '210R']
+
+
+@pytest.mark.requires_mdsplus
+@pytest.mark.parametrize('shot', VERIFICATION_SHOTS)
+def test_recorded_beamid_samples_match_the_length_of_time(shot):
+    """On every active channel with beam samples, the non-empty BEAMID count is the TIME length."""
+    import MDSplus
+
+    connection = MDSplus.Connection('atlas.gat.com')
+    connection.openTree('IONS', shot)
+    checked, mismatches = 0, []
+    for sub in ('TANGENTIAL', 'VERTICAL'):
+        for ch in range(1, N_CHANNELS + 1):
+            base = f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}'
+            try:
+                n_time = int(np.atleast_1d(connection.get(f'size({base}.TIME)').data())[0])
+                samples = np.atleast_1d(connection.get(f'{base}:BEAMID').data())
+            except MDSplus.MdsException:
+                continue
+            recorded = sum(1 for x in samples if (x.decode() if isinstance(x, bytes) else str(x)).strip())
+            if recorded == 0:
+                continue
+            checked += 1
+            if recorded != n_time:
+                mismatches.append(f'{SUB_LETTER[sub]}{ch:02d} recorded {recorded} TIME {n_time}')
+
+    assert checked, f'shot {shot} has no channel with beam samples'
+    assert not mismatches, f'shot {shot}: {mismatches}'
 
 
 @pytest.mark.requires_mdsplus
