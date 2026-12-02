@@ -3,7 +3,7 @@
 #
 # OMAS source: charge_exchange_data() in d3d.py
 # MDSplus tree: IONS
-# Analysis type: CERQUICK (default)
+# Analysis type: CERAUTO (default; CERFIT or CERQUICK via cer_analysis_type)
 
 static_values: {}
 
@@ -21,6 +21,25 @@ fields:
 # collection optics and therefore a calibration. Derived from CALIBRATION LENS_PHI and the
 # analysis-subtree BEAMID; not stored as such. See _cer_subsystem in charge_exchange.py.
   - channel.description
+# Not in the IMAS data dictionary yet; the field names are the ones the composer will write.
+# beam_order: the beams BEAMGEOMETRY, PLASMA_* and BEAMID index, as canonical names (30L ...).
+  - beam_order
+# Per channel: the optics the chord looks through, and the calibration of its spectrum.
+  - channel.lens.r
+  - channel.lens.z
+  - channel.lens.phi
+  - channel.calibration.fiducial
+  - channel.calibration.fiducial_error
+  - channel.calibration.dispersion
+  - channel.calibration.dispersion_error
+# Per channel and beam (BEAM_ORDER order): geometric factor, and where the chord crosses the beam.
+  - channel.beam_geometry
+  - channel.beam_intersection.r
+  - channel.beam_intersection.z
+  - channel.beam_intersection.phi
+# BEAMID per channel as integers indexed by beam_order; -1 no beam, -2 both sources of an angle.
+# The time base is not yet established in the tree, so no time is stored.
+  - channel.beamid.data
   - channel.position.r.data
   - channel.position.r.time
   - channel.position.z.data

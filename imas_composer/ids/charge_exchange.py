@@ -189,6 +189,39 @@ def beam_angle_from_beamid(beamid_values) -> Optional[str]:
     return max(set(angles), key=angles.count)
 
 
+# BEAMID value for a sample with no beam on.
+BEAMID_NO_BEAM = -1
+# BEAMID value for a sample where both sources of an angle are on ('330B'); no BEAM_ORDER entry
+# names both, so it has no index of its own.
+BEAMID_BOTH_SOURCES = -2
+
+
+def beam_index(sample, beam_order) -> int:
+    """Index of one BEAMID sample in BEAM_ORDER, or a sentinel.
+
+    Parameters
+    ----------
+    sample : bytes, str or None
+        One BEAMID sample, e.g. b'030L', '330B' or ''.
+    beam_order : sequence of str or None
+        Canonical beam names in BEAM_ORDER order, e.g. ['30L', '30R', '330L', ...].
+
+    Returns
+    -------
+    int
+        The index of the sample's beam in beam_order; BEAMID_BOTH_SOURCES for a 'B' sample;
+        BEAMID_NO_BEAM for an empty sample or a beam the order does not list.
+    """
+    name = canonical_beam(sample)
+    if name is None:
+        return BEAMID_NO_BEAM
+    if name.endswith('B'):
+        return BEAMID_BOTH_SOURCES
+    if beam_order is None or name not in beam_order:
+        return BEAMID_NO_BEAM
+    return list(beam_order).index(name)
+
+
 def viewed_beam(beamgeometry, beam_order, plasma_r) -> Tuple[Optional[str], Optional[float]]:
     """Beam a chord views, and the radius at which it crosses it, from BEAMGEOMETRY.
 
@@ -750,6 +783,54 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        # ---- Calibration and beam fields: static per channel, or per channel and beam ----
+        _calibration_deps = _active_deps + ["charge_exchange._calibration", "charge_exchange._beam_order",
+                                            "charge_exchange._beam_order_length"]
+        self.specs["charge_exchange.beam_order"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_calibration_deps,
+            compose=self._compose_beam_order,
+            ids_path="charge_exchange.beam_order",
+            docs_file=self.DOCS_PATH
+        )
+        for leaf, path in (('LENS_R', 'r'), ('LENS_Z', 'z'), ('LENS_PHI', 'phi')):
+            self.specs[f"charge_exchange.channel.lens.{path}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=_calibration_deps,
+                compose=lambda shot, raw, leaf=leaf: self._compose_calibration_scalar(shot, raw, leaf),
+                ids_path=f"charge_exchange.channel.lens.{path}",
+                docs_file=self.DOCS_PATH
+            )
+        for leaf, path in (('BEAMGEOMETRY', 'beam_geometry'), ('PLASMA_R', 'beam_intersection.r'),
+                           ('PLASMA_Z', 'beam_intersection.z'), ('PLASMA_PHI', 'beam_intersection.phi')):
+            self.specs[f"charge_exchange.channel.{path}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=_calibration_deps,
+                compose=lambda shot, raw, leaf=leaf: self._compose_calibration_per_beam(shot, raw, leaf),
+                ids_path=f"charge_exchange.channel.{path}",
+                docs_file=self.DOCS_PATH
+            )
+        for internal, path in (('FIDUCIAL', 'fiducial'), ('FIDUCIAL_ERR', 'fiducial_error'),
+                               ('DISPERSION', 'dispersion'), ('DISPERSION_ERR', 'dispersion_error')):
+            self.specs[f"charge_exchange.channel.calibration.{path}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=_calibration_deps,
+                compose=lambda shot, raw, internal=internal: self._compose_calibration_named(shot, raw, internal),
+                ids_path=f"charge_exchange.channel.calibration.{path}",
+                docs_file=self.DOCS_PATH
+            )
+
+        # BEAMID as integers indexed by BEAM_ORDER. Its time base is not established in the tree
+        # (see the report); the samples are stored without a time for now.
+        _beamid_deps = _active_deps + ["charge_exchange._beamid", "charge_exchange._beam_order",
+                                       "charge_exchange._beam_order_length"]
+        self.specs["charge_exchange.channel.beamid.data"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_beamid_deps,
+            compose=self._compose_beamid_data,
+            ids_path="charge_exchange.channel.beamid.data",
+            docs_file=self.DOCS_PATH
+        )
         # ---- Public COMPUTED specs ----
         self.specs["charge_exchange.channel.identifier"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -1114,7 +1195,8 @@ class ChargeExchangeMapper(IDSMapper):
                 match = re.search(r'CHANNEL(\d+)', _as_text(name))
                 if match is None or length <= 0:
                     continue
-                requirements.append(Requirement(self._beamid_path(sub, int(match.group(1))), shot, 'IONS'))
+                ch = int(match.group(1))
+                requirements.append(Requirement(self._beamid_path(sub, ch), shot, 'IONS'))
         return requirements
 
     def _derive_calibration_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
@@ -1220,6 +1302,70 @@ class ChargeExchangeMapper(IDSMapper):
                 reference_radius,
             ))
         return np.array(names)
+
+    def _compose_beam_order(self, shot: int, raw_data: dict) -> np.ndarray:
+        """BEAM_ORDER as canonical beam names, e.g. '30L'. The indices of BEAMID refer to it."""
+        return np.array([name or '' for name in self._get_beam_order(shot, raw_data)])
+
+    def _compose_calibration_scalar(self, shot: int, raw_data: dict, leaf: str) -> np.ndarray:
+        """One scalar CALIBRATION leaf per active channel, NaN where the tree lacks it."""
+        return np.array([
+            np.nan if self._get_calibration_scalar(shot, raw_data, sub, ch, leaf) is None
+            else self._get_calibration_scalar(shot, raw_data, sub, ch, leaf)
+            for sub, ch in self._get_active_channels(shot, raw_data)
+        ], dtype=float)
+
+    def _compose_calibration_per_beam(self, shot: int, raw_data: dict, leaf: str) -> np.ndarray:
+        """One CALIBRATION leaf per active channel and beam, shape (channel, beam), NaN if absent.
+
+        Raises
+        ------
+        ValueError
+            If a channel's leaf has a different number of beams from BEAM_ORDER: the column would
+            otherwise name the wrong beam.
+        """
+        n_beam = len(self._get_beam_order(shot, raw_data))
+        rows = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            value = self._lookup(raw_data, shot, self._calibration_path(sub, ch, leaf))
+            if value is None:
+                rows.append(np.full(n_beam, np.nan))
+                continue
+            row = np.atleast_1d(value).astype(float)
+            if row.size != n_beam:
+                raise ValueError(
+                    f'{leaf} of {sub[0]}{ch:02d} has {row.size} beams but BEAM_ORDER has {n_beam}; '
+                    f'the columns would not name the same beams.'
+                )
+            rows.append(row)
+        return np.array(rows, dtype=float).reshape(-1, n_beam)
+
+    def _compose_calibration_named(self, shot: int, raw_data: dict, internal: str) -> np.ndarray:
+        """One scalar calibration value per active channel, by internal name; NaN where absent."""
+        values = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            value = self._calibration_values(shot, raw_data, sub, ch).get(internal)
+            values.append(np.nan if value is None else float(np.atleast_1d(value)[0]))
+        return np.array(values, dtype=float)
+
+    def _calibration_values(self, shot: int, raw_data: dict, sub: str, ch: int) -> Dict[str, np.ndarray]:
+        """Calibration leaves of one channel by internal name; see get_calibration."""
+        return self.get_calibration(shot, raw_data, sub, ch)
+
+    def _compose_beamid_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """BEAMID per active channel as integers indexed by BEAM_ORDER.
+
+        Each sample is an index into charge_exchange.beam_order; BEAMID_NO_BEAM (-1) where no
+        beam was on and BEAMID_BOTH_SOURCES (-2) for 'B' samples. A channel without a BEAMID
+        node gets an empty array.
+        """
+        order = self._get_beam_order(shot, raw_data)
+        result = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            samples = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
+            result.append([] if samples is None
+                          else [beam_index(sample, order) for sample in np.atleast_1d(samples)])
+        return ak.Array(result)
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""

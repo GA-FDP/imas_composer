@@ -9,6 +9,19 @@ field_exceptions: {}
 # Fields to skip OMAS comparison for (composer still tested)
 # Format: field_path: "reason for skipping"
 skip_fields: {
+  "charge_exchange.beam_order": "Not an IMAS field; BEAM_ORDER of the CER calibration tree.",
+  "charge_exchange.channel.lens.r": "Not an IMAS field; per-channel CER optics.",
+  "charge_exchange.channel.lens.z": "Not an IMAS field; per-channel CER optics.",
+  "charge_exchange.channel.lens.phi": "Not an IMAS field; per-channel CER optics.",
+  "charge_exchange.channel.calibration.fiducial": "Not an IMAS field; CER wavelength calibration.",
+  "charge_exchange.channel.calibration.fiducial_error": "Not an IMAS field; CER wavelength calibration.",
+  "charge_exchange.channel.calibration.dispersion": "Not an IMAS field; CER wavelength calibration.",
+  "charge_exchange.channel.calibration.dispersion_error": "Not an IMAS field; CER wavelength calibration.",
+  "charge_exchange.channel.beam_geometry": "Not an IMAS field; CER geometric factor per beam.",
+  "charge_exchange.channel.beam_intersection.r": "Not an IMAS field; CER beam intersection per beam.",
+  "charge_exchange.channel.beam_intersection.z": "Not an IMAS field; CER beam intersection per beam.",
+  "charge_exchange.channel.beam_intersection.phi": "Not an IMAS field; CER beam intersection per beam.",
+  "charge_exchange.channel.beamid.data": "Not an IMAS field; BEAMID as indices into beam_order.",
   "charge_exchange.channel.description": "OMAS does not map the CER subsystem of a channel.",
   "charge_exchange.channel.ion.n_i_over_n_e.data_error_upper": "Not mapped in OMAS due to missing FZ(system)*_ERR entries.",
   "charge_exchange.channel.ion.n_i.data_error_upper": "Not mapped in OMAS due to missing NZ(system)*_ERR entries.",

@@ -11,6 +11,8 @@ import pytest
 
 from imas_composer import ImasComposer
 from imas_composer.ids.charge_exchange import (
+    BEAMID_BOTH_SOURCES,
+    BEAMID_NO_BEAM,
     CALIBRATION_INTERNAL_NAMES,
     CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
@@ -21,6 +23,7 @@ from imas_composer.ids.charge_exchange import (
     UNKNOWN_GEOMETRY_SUBSYSTEM,
     beam_angle_from_beamid,
     beam_angle_of,
+    beam_index,
     calibration_name,
     canonical_beam,
     viewed_beam,
@@ -269,10 +272,13 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
     return data
 
 
-def _resolve(shot: int, channels: dict, beam_order=None):
-    """Resolve the subsystem paths against a synthetic tree; return (composer, raw_data)."""
+SUBSYSTEM_PATHS = ['charge_exchange.channel.identifier', 'charge_exchange.channel.description']
+
+
+def _resolve(shot: int, channels: dict, beam_order=None, paths=None):
+    """Resolve paths against a synthetic tree; return (composer, raw_data, paths)."""
     composer = ImasComposer()
-    paths = ['charge_exchange.channel.identifier', 'charge_exchange.channel.description']
+    paths = list(paths or SUBSYSTEM_PATHS)
     tree = _synthetic_tree(shot, channels, beam_order)
 
     raw_data = {}
@@ -287,8 +293,8 @@ def _resolve(shot: int, channels: dict, beam_order=None):
     return composer, raw_data, paths
 
 
-def _resolve_and_compose(shot: int, channels: dict, beam_order=None) -> dict:
-    composer, raw_data, paths = _resolve(shot, channels, beam_order)
+def _resolve_and_compose(shot: int, channels: dict, beam_order=None, paths=None) -> dict:
+    composer, raw_data, paths = _resolve(shot, channels, beam_order, paths)
     return composer.compose(paths, shot, raw_data)
 
 
@@ -523,3 +529,128 @@ def test_every_loaded_leaf_exists_in_the_tree():
 
     missing = set(CALIBRATION_LEAVES) - leaves
     assert not missing, f'the tree has no leaf named {sorted(missing)}'
+
+
+# -----------------------------------------------------------------------------
+# Beam index, lens, per-beam calibration and BEAMID as integers
+# -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('sample,expected', [
+    (b'030L', 0),
+    ('30R', 1),
+    ('330L', 2),
+    ('330R', 3),
+    (b'330B', BEAMID_BOTH_SOURCES),
+    (b'', BEAMID_NO_BEAM),
+    ('150L', 4),
+    ('garbage', BEAMID_NO_BEAM),
+])
+def test_beamid_sample_is_its_beam_order_index(sample, expected):
+    order = ['30L', '30R', '330L', '330R', '150L', '150R', '210L', '210R']
+
+    assert beam_index(sample, order) == expected
+
+
+def test_beamid_sample_without_beam_order_has_no_index():
+    assert beam_index(b'030L', None) == BEAMID_NO_BEAM
+
+
+def test_beamid_data_is_integers_indexed_by_beam_order():
+    """BEAMID samples come out as beam_order indices, one array per channel."""
+    channels = {'TANGENTIAL': {
+        1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'', b'330B']),
+        9: _chan(346.3, radius=2.2, beamid=None),
+    }, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.beamid.data'])
+    data = composed['charge_exchange.channel.beamid.data']
+
+    assert [list(map(int, row)) for row in data] == [[0, 1, -1, -2], []]
+
+
+def test_lens_is_nan_for_a_channel_whose_tree_lacks_it():
+    channels = {'TANGENTIAL': {
+        1: _chan(318.1, radius=1.8, beamid=[b'030L'], leaves={'LENS_R': np.array([2.735])}),
+        9: _chan(346.3, radius=2.2, beamid=None),
+    }, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.lens.r'])
+    lens_r = np.asarray(composed['charge_exchange.channel.lens.r'], dtype=float)
+
+    assert lens_r[0] == pytest.approx(2.735)
+    assert np.isnan(lens_r[1])
+
+
+def test_beam_geometry_is_per_channel_and_beam_order_wide():
+    channels = {'TANGENTIAL': {1: _chan(318.1, column=2, radius=2.0, beamid=None)}, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.beam_geometry'])
+    geometry = np.asarray(composed['charge_exchange.channel.beam_geometry'], dtype=float)
+
+    assert geometry.shape == (1, 8)
+    assert geometry[0, 2] == pytest.approx(1.0)
+
+
+def test_beam_geometry_with_a_different_beam_count_is_an_error():
+    """A leaf not as wide as BEAM_ORDER would put its values under the wrong beams."""
+    channels = {'TANGENTIAL': {1: dict(_chan(318.1, beamid=None),
+                                       description={'LENS_PHI': np.array([318.1], dtype=np.float32),
+                                                    'BEAMGEOMETRY': np.ones(4), 'PLASMA_R': np.ones(4)})},
+                'VERTICAL': {}}
+
+    with pytest.raises(ValueError, match='BEAM_ORDER has 8'):
+        _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                             paths=['charge_exchange.channel.beam_geometry'])
+
+
+def test_calibration_scalars_follow_their_internal_names():
+    channels = {'TANGENTIAL': {1: _chan(318.1, radius=1.8, beamid=None, leaves={
+        'FIDUCUAL': np.array([121.5]), 'FIDUCIAL_ERR': np.array([0.01]),
+        'DISPERSION': np.array([0.245]), 'RDSPERR': np.array([0.002]),
+    })}, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.calibration.fiducial',
+                                           'charge_exchange.channel.calibration.dispersion_error'])
+
+    assert float(composed['charge_exchange.channel.calibration.fiducial'][0]) == pytest.approx(121.5)
+    assert float(composed['charge_exchange.channel.calibration.dispersion_error'][0]) == pytest.approx(0.002)
+
+
+def test_beam_order_is_written_canonically():
+    channels = {'TANGENTIAL': {1: _chan(318.1, radius=1.8, beamid=None)}, 'VERTICAL': {}}
+
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.beam_order'])
+
+    assert composed['charge_exchange.beam_order'].tolist() == [
+        '30L', '30R', '330L', '330R', '150L', '150R', '210L', '210R']
+
+
+@pytest.mark.requires_mdsplus
+@pytest.mark.parametrize('shot', VERIFICATION_SHOTS)
+def test_new_fields_have_consistent_shapes_on_real_shots(shot):
+    """Per-beam fields have one column per BEAM_ORDER entry; BEAMID indices stay in range."""
+    from imas_composer.fetchers import simple_load
+
+    paths = ['charge_exchange.beam_order', 'charge_exchange.channel.identifier',
+             'charge_exchange.channel.beam_geometry', 'charge_exchange.channel.beam_intersection.r',
+             'charge_exchange.channel.beamid.data', 'charge_exchange.channel.lens.phi']
+    try:
+        out = simple_load(paths, shot)
+    except RuntimeError as error:
+        pytest.skip(f'shot {shot}: {str(error)[:100]}')
+    n_beam = len(out['charge_exchange.beam_order'])
+    n_channel = len(out['charge_exchange.channel.identifier'])
+
+    geometry = np.asarray(out['charge_exchange.channel.beam_geometry'], dtype=float)
+    intersection = np.asarray(out['charge_exchange.channel.beam_intersection.r'], dtype=float)
+    assert geometry.shape == (n_channel, n_beam)
+    assert intersection.shape == (n_channel, n_beam)
+
+    for row in out['charge_exchange.channel.beamid.data']:
+        values = np.asarray(row, dtype=int)
+        assert np.all((values >= BEAMID_BOTH_SOURCES) & (values < n_beam)), values
