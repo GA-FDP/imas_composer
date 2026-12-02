@@ -45,61 +45,35 @@ CER_ELEMENTS = {
 
 ROMAN_DIGITS = {'I': 1, 'V': 5, 'X': 10}
 
-# CER analysis flavours, as the subtrees of \\IONS::TOP.CER are named.
-#
-# CERAUTO is the default because it is the only one that is filled for nearly every shot.
-# CERFIT holds the dedicated fits, which exist only where someone ran one -- it is empty on
-# most shots, and selecting it then yields no channels at all rather than an error. CERQUICK
-# is the on-line analysis. The flavour also decides which channels are active: at shot
-# 150000 CERAUTO has T01-T24 while CERQUICK is missing T15.
+# CER analysis flavours, the subtrees of \\IONS::TOP.CER. CERAUTO is the default, the only one filled
+# for nearly every shot; CERFIT is empty on most shots and then yields no channels.
 CER_ANALYSIS_TYPES = ('CERAUTO', 'CERFIT', 'CERQUICK')
 DEFAULT_CER_ANALYSIS_TYPE = 'CERAUTO'
 
-# CALIBRATION leaves loaded per channel, spelt as the tree spells them: FIDUCUAL and RDSPERR are
-# the tree's names for FIDUCIAL and DISPERSION_ERR, and only the spec table in _build_specs uses
-# them; the IDS fields carry the correct names. A leaf is requested only where the tree holds data,
-# so a missing one -- DISPERSION, WAVELENGTH, FIDUCUAL, FIDUCIAL_ERR or RDSPERR on some shots --
-# leaves the channel valid. LINEID is loaded by the _lineid spec.
+# CALIBRATION leaves loaded per channel, spelt as in the tree (FIDUCUAL, RDSPERR are its typos for
+# FIDUCIAL, DISPERSION_ERR). Requested only where the tree holds data, so a missing leaf is not an error.
 CALIBRATION_LEAVES = (
     'BEAMGEOMETRY', 'DISPERSION', 'FIDUCIAL_ERR', 'FIDUCUAL', 'LENS_PHI', 'LENS_R', 'LENS_Z',
     'PLASMA_PHI', 'PLASMA_R', 'PLASMA_Z', 'RDSPERR', 'WAVELENGTH',
 )
 
-# BEAM_ORDER: the beam each BEAMGEOMETRY, PLASMA_* column refers to. Present on most shots, not
-# all, so it is requested only where its getnci LENGTH is positive.
+# The beam of each BEAMGEOMETRY and PLASMA_* column; missing on some shots, then DEFAULT_BEAM_ORDER.
 BEAM_ORDER_PATH = '\\IONS::TOP.CER.CALIBRATION.BEAM_ORDER'
 BEAM_ORDER_LENGTH_PATH = 'getnci("CER.CALIBRATION.BEAM_ORDER","LENGTH")'
-
-# Beam names used when the tree carries no BEAM_ORDER: the order the BEAMGEOMETRY columns
-# are read against, as agreed for CER. Names carry no T suffix and no leading zeros.
 DEFAULT_BEAM_ORDER = ('30L', '30R', '330L', '330R')
 
-# A tangential 30 or 210 chord is hfs when its innermost radius -- the closest its sight line
-# comes to the torus axis, in the midplane -- is below this (m). The value is fixed: it is
-# channel 17's innermost radius on shot 205000 (1.692 m) less 5 cm. On the shots sampled it sits
-# in the gap between the ida_lite hfs chords (at most 1.623 m) and every other chord (at least
-# 1.648 m), so it reproduces ida_lite's hfs groups; see tests/test_charge_exchange_subsystem.py.
-HFS_INNERMOST_RADIUS = 1.64
-# Beam angles whose chords have an hfs group.
+# A tangential 30 or 210 chord is hfs when PLASMA_R at its largest BEAMGEOMETRY column is below this (m):
+# T17, the innermost LFS chord (1.693-1.715 m on shots 160000-205000), less about 5 cm. The ida_lite hfs
+# chords are at most 1.635 m on the shots sampled.
+HFS_BEAM_RADIUS = 1.65
 HFS_BEAM_ANGLES = ('30', '210')
 
-# A channel's lens is the CER_LENS_VIEWS entry nearest to its LENS_PHI, provided it lies within this many
-# degrees. Chords behind one lens differ in the last bit of LENS_PHI, and the calibration moves them by a
-# degree or so; the lenses in the table are at least 2.8 degrees apart, so the nearest entry is unambiguous.
+# A channel's lens is the nearest CER_LENS_VIEWS entry within this many degrees of its LENS_PHI.
 LENS_PHI_TOLERANCE_DEG = 10.0
 
-# (MDSplus subsystem letter, lens toroidal angle in degrees) -> (beam angle, view).
-#
-# Read off the tree once, over shots 136000-206000. Chords behind one lens share the collection optics and
-# therefore a calibration, so the lens is the grouping for per-subsystem calibration factors. The beam a
-# chord views comes from BEAMGEOMETRY; the beam angle here is only the fallback for a chord without it.
-#
-# View letters follow the rules agreed for CER:
-#   tangential, 330 beam from the single 330 optics head   -> 'e' (edge)
-#   tangential, other beams                                 -> 'c' (core) or 'm' (mid-radius),
-#                                                              by the lens angle alone
-#   vertical                                                -> 'c' (core) or 'e' (edge),
-#                                                              by the lens position
+# (system letter, lens toroidal angle in deg) -> (beam angle, view), read off the tree over shots
+# 136000-206000. Views: e = edge (330 optics head, vertical edge), c = core, m = mid-radius.
+# The beam angle is used only for a chord without a positive BEAMGEOMETRY.
 CER_LENS_VIEWS = {
     ('T', 318.1): ('30', 'c'),
     ('T', 343.5): ('30', 'm'),
@@ -112,26 +86,7 @@ CER_LENS_VIEWS = {
 
 
 def _lens_entry(letter: str, lens_phi: float) -> Tuple[str, str]:
-    """Beam angle and view of the CER lens nearest to a channel's LENS_PHI.
-
-    Parameters
-    ----------
-    letter : str
-        'T' for the tangential system, 'V' for the vertical one.
-    lens_phi : float
-        LENS_PHI of the channel, in degrees.
-
-    Returns
-    -------
-    tuple of str
-        (beam angle, view) from CER_LENS_VIEWS, e.g. ('330', 'e').
-
-    Raises
-    ------
-    ValueError
-        If no lens of that system lies within LENS_PHI_TOLERANCE_DEG. A channel behind an unknown
-        lens is not guessed at: the lens table must be extended first.
-    """
+    """(beam angle, view) of the CER_LENS_VIEWS lens nearest to LENS_PHI; ValueError if none is near."""
     nearest = min((phi for system, phi in CER_LENS_VIEWS if system == letter), key=lambda phi: abs(phi - lens_phi))
     distance = abs(nearest - lens_phi)
     if distance > LENS_PHI_TOLERANCE_DEG:
@@ -148,19 +103,7 @@ def _as_text(value) -> str:
 
 
 def canonical_beam(name) -> Optional[str]:
-    """Beam name without the T suffix or leading zeros, e.g. '030L', '30LT' -> '30L'.
-
-    Parameters
-    ----------
-    name : bytes, str or None
-        A beam name as the tree stores it: BEAM_ORDER entries ('30LT'), BEAMID samples ('030L')
-        or empty.
-
-    Returns
-    -------
-    str or None
-        The canonical name, e.g. '30L', '330R', '210B'; None if the name is empty or not a beam.
-    """
+    """Beam name without the T suffix or leading zeros, e.g. '030L', '30LT' -> '30L'; None if not a beam."""
     if name is None:
         return None
     text = _as_text(name).strip()
@@ -173,77 +116,19 @@ def canonical_beam(name) -> Optional[str]:
     return f'{int(digits)}{side}'
 
 
-def innermost_radius(lens_r: float, lens_phi: float, plasma_r: float, plasma_phi: float) -> Optional[float]:
-    """Innermost radius of a CER sight line: its closest approach to the torus axis.
+def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: str, beam_radius: Optional[float] = None) -> str:
+    """Subsystem of one CER channel, '{T,V}{beam angle}{view}', e.g. 'T30c', 'T30hfs', 'V330e'.
 
-    The sight line runs from the lens through the point where it crosses the beam, and is
-    taken in the midplane. The closest approach is the perpendicular from the axis to that line.
-
-    Parameters
-    ----------
-    lens_r, lens_phi : float
-        Major radius (m) and toroidal angle (deg) of the lens.
-    plasma_r, plasma_phi : float
-        Major radius (m) and toroidal angle (deg) of the point on the beam.
-
-    Returns
-    -------
-    float or None
-        The innermost radius in metres, or None if the closest approach lies behind the lens, so
-        that the sight line does not reach it.
-    """
-    def cartesian(r, phi_deg):
-        phi = np.deg2rad(phi_deg)
-        return np.array([r * np.cos(phi), r * np.sin(phi)])
-
-    lens = cartesian(lens_r, lens_phi)
-    direction = cartesian(plasma_r, plasma_phi) - lens
-    length_squared = np.dot(direction, direction)
-    if length_squared == 0:
-        return None
-    t = -np.dot(lens, direction) / length_squared
-    if t < 0:
-        return None
-    return float(np.linalg.norm(lens + t * direction))
-
-
-def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str],
-                   innermost: Optional[float] = None) -> str:
-    """Subsystem of one CER channel, e.g. 'T30c', 'T30hfs', 'T330e', 'V330c'.
-
-    Parameters
-    ----------
-    sub : str
-        MDSplus subsystem of the channel, 'TANGENTIAL' or 'VERTICAL'.
-    lens_phi : float
-        LENS_PHI of the channel in degrees. Always present in the tree.
-    beam_angle : str
-        Angle of the beam the channel views, e.g. '30', from BEAMGEOMETRY.
-    innermost : float or None
-        Innermost radius of the chord's sight line in metres, for tangential chords; see
-        innermost_radius. None when the sight line does not reach the axis.
-
-    Returns
-    -------
-    str
-        '{T,V}{beam angle}{view}', with view one of c, m, e or hfs.
-
-    Raises
-    ------
-    ValueError
-        If LENS_PHI is missing, or lies beyond LENS_PHI_TOLERANCE_DEG of a known lens.
-
-    Notes
-    -----
-    hfs: a tangential chord of the 30 or 210 beam whose innermost radius is below
-    HFS_INNERMOST_RADIUS. The 330 optics head and the vertical system have no hfs group.
+    The view comes from the lens. A tangential chord of the 30 or 210 beam is 'hfs' instead when
+    beam_radius, PLASMA_R (m) at its largest BEAMGEOMETRY column, is below HFS_BEAM_RADIUS.
+    Raises ValueError if LENS_PHI is missing or not near a known lens.
     """
     letter = sub[0]
     if lens_phi is None:
         raise ValueError(f'{sub} channel has no LENS_PHI; every CER channel has one.')
     _, view = _lens_entry(letter, float(lens_phi))
     if (letter == 'T' and view != 'e' and beam_angle in HFS_BEAM_ANGLES
-            and innermost is not None and innermost < HFS_INNERMOST_RADIUS):
+            and beam_radius is not None and beam_radius < HFS_BEAM_RADIUS):
         view = 'hfs'
     return f'{letter}{beam_angle}{view}'
 
@@ -302,20 +187,7 @@ class ChargeExchangeMapper(IDSMapper):
     CONFIG_PATH = "charge_exchange.yaml"
 
     def __init__(self, cer_analysis_type: str = DEFAULT_CER_ANALYSIS_TYPE, **kwargs):
-        """Initialize the charge exchange mapper.
-
-        Parameters
-        ----------
-        cer_analysis_type : str
-            CER analysis flavour to read, one of CER_ANALYSIS_TYPES. Defaults to CERAUTO.
-
-        Raises
-        ------
-        ValueError
-            If the flavour is not one of CER_ANALYSIS_TYPES. It is interpolated straight
-            into every MDSplus path, so an unknown one would otherwise surface as a tree
-            error per channel, far from the argument that caused it.
-        """
+        """Initialize the mapper for one CER analysis flavour (CER_ANALYSIS_TYPES); ValueError otherwise."""
         if cer_analysis_type not in CER_ANALYSIS_TYPES:
             raise ValueError(
                 f'cer_analysis_type={cer_analysis_type!r} is not a CER analysis flavour; '
@@ -348,11 +220,7 @@ class ChargeExchangeMapper(IDSMapper):
         return f'dim_of({self._cer_path(sub, ch, new_node)}, 0)/1000'
 
     def _calibration_path(self, sub: str, ch: int, node: str) -> str:
-        """MDSplus path of one node of a channel in the CALIBRATION subtree.
-
-        CALIBRATION holds the static description of the chord -- its optics, its sight line
-        and the line it is tuned to -- and is independent of the analysis type.
-        """
+        """MDSplus path of one CALIBRATION node of a channel; independent of the analysis type."""
         return f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:{node}'
 
     def _lineid_path(self, sub: str, ch: int) -> str:
@@ -364,10 +232,7 @@ class ChargeExchangeMapper(IDSMapper):
         return f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","{attribute}")'
 
     def _beamid_path(self, sub: str, ch: int) -> str:
-        """MDSplus path for the beam time trace of a channel, e.g. '030L' per sample.
-
-        Lives in the analysis subtree, so it follows the analysis type. Not present on every shot.
-        """
+        """MDSplus path of a channel's BEAMID, e.g. '030L' per sample; in the analysis subtree."""
         return f'\\IONS::TOP.CER.{self.analysis_type}.{sub}.CHANNEL{ch:02d}:BEAMID'
 
     def _beamid_nodes_path(self, sub: str, attribute: str) -> str:
@@ -1072,18 +937,7 @@ class ChargeExchangeMapper(IDSMapper):
         return np.array([f'impCER_{sub}{ch:02d}' for sub, ch in active])
 
     def _nodes_with_data(self, shot: int, raw_data: dict, nodes_path, sub: str) -> List[Tuple[int, str]]:
-        """(channel, leaf) of every node of one subsystem that holds data, from getnci LENGTH and fullpath.
-
-        Both arrays come back in one node order, so the channel and the leaf are taken from the node's
-        name rather than from its position.
-
-        Parameters
-        ----------
-        nodes_path : callable
-            (sub, attribute) -> getnci path, e.g. _calibration_nodes_path.
-        sub : str
-            MDSplus subsystem, 'TANGENTIAL' or 'VERTICAL'.
-        """
+        """(channel, leaf) of each node with data, from getnci LENGTH and fullpath; nodes_path(sub, attribute)."""
         lengths = self._lookup(raw_data, shot, nodes_path(sub, 'LENGTH'))
         names = self._lookup(raw_data, shot, nodes_path(sub, 'fullpath'))
         if lengths is None or names is None:
@@ -1104,11 +958,7 @@ class ChargeExchangeMapper(IDSMapper):
                 if leaf in CALIBRATION_LEAVES and (sub, ch) in active]
 
     def _derive_beamid_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
-        """TIME of every active channel, and the BEAMID of those that have a BEAMID node with data.
-
-        TIME is requested for every active channel, because a channel without BEAMID still gets beam
-        names on its TIME base (see _beamid_aligned). A channel is active only if its TIME exists.
-        """
+        """TIME (s) of every active channel, and BEAMID where its node holds data; see _beamid_aligned."""
         requirements = [Requirement(self._time_seconds_path(sub, ch), shot, 'IONS')
                         for sub, ch in self._get_active_channels(shot, raw_data)]
         for sub in self.SUBSYSTEMS:
@@ -1136,25 +986,14 @@ class ChargeExchangeMapper(IDSMapper):
         return None if value is None else np.atleast_1d(value)
 
     def _viewed_column(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[int]:
-        """BEAMGEOMETRY column of the beam a channel views: the one with the largest geometric factor.
-
-        None when the chord has no positive factor (two chords on 150000, for example), since then
-        it is not calibrated against any beam on that shot.
-        """
+        """BEAMGEOMETRY column with the largest factor, i.e. the beam the chord views; None if none is positive."""
         geometry = self._calibration(shot, raw_data, sub, ch, 'BEAMGEOMETRY')
         if geometry is None or not np.any(geometry > 0):
             return None
         return int(np.argmax(geometry))
 
     def _get_beam_angle(self, shot: int, raw_data: dict, sub: str, ch: int) -> str:
-        """Angle of the beam a channel views, e.g. '30': from BEAMGEOMETRY, else from the lens.
-
-        Raises
-        ------
-        ValueError
-            If the chord has no named BEAMGEOMETRY column and no LENS_PHI, or its lens is not known;
-            see _lens_entry.
-        """
+        """Angle of the beam a channel views, e.g. '30': from BEAMGEOMETRY, else from the lens."""
         column = self._viewed_column(shot, raw_data, sub, ch)
         beam_order = self._get_beam_order(shot, raw_data)
         if column is not None and column < len(beam_order) and beam_order[column] is not None:
@@ -1166,27 +1005,17 @@ class ChargeExchangeMapper(IDSMapper):
         return angle
 
     def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose the subsystem of every active channel, e.g. 'T30c', 'T30hfs', 'V330e'.
-
-        Each name is '{T,V}{beam angle}{view}'; see _cer_subsystem. The beam angle comes from
-        _get_beam_angle, the view from the lens, and the hfs group of tangential chords from the
-        innermost radius of the sight line to the beam it views.
-        """
+        """Subsystem of every active channel, e.g. 'T30c', 'T30hfs', 'V330e'; see _cer_subsystem."""
         names = []
         for sub, ch in self._get_active_channels(shot, raw_data):
-            lens_r, lens_phi, plasma_r, plasma_phi = (self._calibration(shot, raw_data, sub, ch, leaf)
-                                                      for leaf in ('LENS_R', 'LENS_PHI', 'PLASMA_R', 'PLASMA_PHI'))
+            lens_phi = self._calibration(shot, raw_data, sub, ch, 'LENS_PHI')
+            plasma_r = self._calibration(shot, raw_data, sub, ch, 'PLASMA_R')
             column = self._viewed_column(shot, raw_data, sub, ch)
-            # Only tangential chords have an innermost radius: a vertical sight line is not in the
-            # midplane, so projecting it there gives no radius.
-            innermost = None
-            if (sub == 'TANGENTIAL' and column is not None
-                    and not any(value is None for value in (lens_r, lens_phi, plasma_r, plasma_phi))
-                    and column < min(plasma_r.size, plasma_phi.size)):
-                innermost = innermost_radius(float(lens_r[0]), float(lens_phi[0]),
-                                             float(plasma_r[column]), float(plasma_phi[column]))
+            beam_radius = None
+            if plasma_r is not None and column is not None and column < plasma_r.size:
+                beam_radius = float(plasma_r[column])
             names.append(_cer_subsystem(sub, None if lens_phi is None else float(lens_phi[0]),
-                                        self._get_beam_angle(shot, raw_data, sub, ch), innermost))
+                                        self._get_beam_angle(shot, raw_data, sub, ch), beam_radius))
         return np.array(names)
 
     def _compose_beam_order(self, shot: int, raw_data: dict) -> np.ndarray:
@@ -1200,14 +1029,7 @@ class ChargeExchangeMapper(IDSMapper):
         return np.array([np.nan if value is None else float(value[0]) for value in values], dtype=float)
 
     def _compose_calibration_per_beam(self, shot: int, raw_data: dict, leaf: str) -> np.ndarray:
-        """One CALIBRATION leaf per active channel and beam, shape (channel, beam), NaN if absent.
-
-        Raises
-        ------
-        ValueError
-            If a channel's leaf has a different number of beams from BEAM_ORDER: the column would
-            otherwise name the wrong beam.
-        """
+        """One CALIBRATION leaf per active channel and beam, shape (channel, beam), NaN if absent."""
         n_beams = len(self._get_beam_order(shot, raw_data))
         rows = []
         for sub, ch in self._get_active_channels(shot, raw_data):
@@ -1224,20 +1046,10 @@ class ChargeExchangeMapper(IDSMapper):
         return np.array(rows, dtype=float).reshape(-1, n_beams)
 
     def _beamid_aligned(self, shot: int, raw_data: dict, sub: str, ch: int) -> Tuple[List[str], np.ndarray]:
-        """Beam names and TIME (s) of one channel, aligned sample by sample.
+        """Beam names and TIME (s) of one channel, sample by sample.
 
-        With BEAMID recorded: BEAMID holds '' where no beam was recorded, and its non-empty entries are
-        exactly the TIME samples -- checked on every active channel of the shots sampled -- so the blank
-        entries are dropped and the rest paired with TIME. If the counts differ, both are left empty:
-        pairing them would misalign the beam with the time.
-
-        Without BEAMID (no node, or no sample recorded): both sources of the channel's beam, '{angle}B',
-        one name per TIME sample, with the angle from _get_beam_angle.
-
-        Raises
-        ------
-        ValueError
-            If a non-empty BEAMID sample does not name a beam, so that it cannot be kept as one.
+        The non-empty BEAMID entries are one per TIME sample; if the counts differ, both are left empty.
+        Without BEAMID, the channel gets '{angle}B' for every TIME sample.
         """
         time = self._lookup(raw_data, shot, self._time_seconds_path(sub, ch))
         if time is None:
@@ -1250,10 +1062,12 @@ class ChargeExchangeMapper(IDSMapper):
             return [f'{self._get_beam_angle(shot, raw_data, sub, ch)}B'] * time.size, time
         if len(recorded) != time.size:
             return [], np.array([])
-        names = [canonical_beam(text) for text in recorded]
-        if None in names:
-            raise ValueError(f'BEAMID of {sub[0]}{ch:02d} has sample {recorded[names.index(None)]!r}, not a beam')
-        return names, time
+        # Canonicalise each distinct sample once and map back, rather than once per time point.
+        distinct, inverse = np.unique(np.array(recorded), return_inverse=True)
+        canonical = [canonical_beam(text) for text in distinct]
+        if None in canonical:
+            raise ValueError(f'BEAMID of {sub[0]}{ch:02d} has sample {distinct[canonical.index(None)]!r}, not a beam')
+        return [canonical[index] for index in inverse], time
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""

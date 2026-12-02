@@ -16,13 +16,11 @@ subsystems:
 fields:
   - channel.identifier
   - channel.name
-# description holds the CER subsystem of the channel, '{T,V}{beam angle}{view}', e.g. T30c,
-# T30m, T30hfs, T330e, T210hfs, V330c, V330e: the chords behind one lens, which share the
-# collection optics and therefore a calibration. Derived from CALIBRATION LENS_PHI and the
-# analysis-subtree BEAMID; not stored as such. See _cer_subsystem in charge_exchange.py.
+# description: CER subsystem '{T,V}{beam angle}{view}', e.g. T30c, T30hfs, T330e, V330c. From CALIBRATION
+# LENS_PHI, BEAMGEOMETRY and PLASMA_R; see _cer_subsystem in charge_exchange.py.
   - channel.description
 # Not in the IMAS data dictionary yet; the field names are the ones the composer will write.
-# beam_order: the beams BEAMGEOMETRY, PLASMA_* and BEAMID index, as canonical names (30L ...).
+# beam_order: the beam of each BEAMGEOMETRY and PLASMA_* column, as canonical names (30L ...).
   - beam_order
 # Per channel: the optics the chord looks through, and the calibration of its spectrum.
   - channel.lens.r

@@ -17,7 +17,6 @@ from imas_composer.ids.charge_exchange import (
     _cer_subsystem,
     _lens_entry,
     canonical_beam,
-    innermost_radius,
 )
 
 N_CHANNELS = 56
@@ -72,42 +71,28 @@ def test_beamgeometry_beam_is_the_name_even_when_the_lens_says_otherwise():
 
 
 # -----------------------------------------------------------------------------
-# The hfs rule: innermost radius of the sight line, against a fixed radius
+# The hfs rule: PLASMA_R at the viewed beam, against a fixed radius
 # -----------------------------------------------------------------------------
 
 def test_inboard_chord_of_the_30_beam_is_hfs():
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=1.62) == 'T30hfs'
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', beam_radius=1.62) == 'T30hfs'
 
 
 def test_chord_outboard_of_the_threshold_is_not_hfs():
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=1.68) == 'T30c'
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', beam_radius=1.68) == 'T30c'
 
 
 def test_hfs_overrides_the_mid_radius_view():
-    assert _cer_subsystem('TANGENTIAL', 343.5, '30', innermost=1.60) == 'T30hfs'
+    assert _cer_subsystem('TANGENTIAL', 343.5, '30', beam_radius=1.60) == 'T30hfs'
 
 
 def test_210_beam_has_an_hfs_group_too():
-    assert _cer_subsystem('TANGENTIAL', 163.7, '210', innermost=1.35) == 'T210hfs'
+    assert _cer_subsystem('TANGENTIAL', 163.7, '210', beam_radius=1.35) == 'T210hfs'
 
 
-def test_hfs_needs_an_innermost_radius():
-    """A chord whose sight line the tree does not describe is not called hfs."""
-    assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=None) == 'T30c'
-
-
-def test_innermost_radius_of_a_sight_line_with_a_known_closest_approach():
-    """A sight line built to pass 1.70 m from the axis gives 1.70 m."""
-    geometry = _sightline(1.70, lens_r=2.735)
-
-    assert innermost_radius(2.735, geometry['lens_phi'], geometry['plasma_r'], geometry['plasma_phi']) == (
-        pytest.approx(1.70))
-
-
-def test_innermost_radius_is_none_when_the_closest_approach_is_behind_the_lens():
-    """The closest approach lies on the far side of the lens: the sight line does not reach it."""
-    # Lens at R = 2.735 m, beam point further out on the same ray: the axis is behind the lens.
-    assert innermost_radius(2.735, 0.0, 3.0, 0.0) is None
+def test_hfs_needs_a_beam_radius():
+    """A chord without a PLASMA_R at its viewed beam is not called hfs."""
+    assert _cer_subsystem('TANGENTIAL', 318.1, '30', beam_radius=None) == 'T30c'
 
 
 @pytest.mark.parametrize('angle,sub,phi', [
@@ -117,13 +102,13 @@ def test_innermost_radius_is_none_when_the_closest_approach_is_behind_the_lens()
 ])
 def test_no_hfs_for_330_or_vertical(angle, sub, phi):
     """The 330 optics head and the vertical system have no hfs group, whatever the radius."""
-    name = _cer_subsystem(sub, phi, angle, innermost=1.20)
+    name = _cer_subsystem(sub, phi, angle, beam_radius=1.20)
 
     assert 'hfs' not in name
 
 
 def test_edge_view_is_kept_for_the_330_optics_head():
-    assert _cer_subsystem('TANGENTIAL', 346.3, '30', innermost=1.20) == 'T30e'
+    assert _cer_subsystem('TANGENTIAL', 346.3, '30', beam_radius=1.20) == 'T30e'
 
 
 # -----------------------------------------------------------------------------
@@ -148,23 +133,7 @@ def test_canonical_beam_drops_the_T_and_the_leading_zeros(name, expected):
 # Through the resolve-compose loop, on a synthetic tree
 # -----------------------------------------------------------------------------
 
-def _sightline(innermost: float, lens_r: float = 2.735) -> dict:
-    """A sight line from a lens at toroidal angle 0 whose closest approach to the axis is innermost.
-
-    The line is tangent to the circle of radius innermost; the beam point lies on it, on the far
-    side of the tangent point. Returns the lens and beam-point angles and radii, in the frame of
-    the lens at angle 0; a chord at another toroidal angle is the same line rotated about the axis.
-    """
-    alpha = np.arccos(innermost / lens_r)
-    tangent = innermost * np.array([np.cos(alpha), np.sin(alpha)])
-    lens = np.array([lens_r, 0.0])
-    point = lens + 2.0 * (tangent - lens)
-    return {'lens_phi': 0.0,
-            'plasma_r': float(np.linalg.norm(point)),
-            'plasma_phi': float(np.rad2deg(np.arctan2(point[1], point[0])))}
-
-
-def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=None, innermost=None):
+def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=None):
     """Synthetic CALIBRATION description of one channel.
 
     Parameters
@@ -185,20 +154,12 @@ def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=
     plasma_r = np.full(N_BEAMS, 2.0)
     plasma_r[column] = radius
     plasma_phi = np.full(N_BEAMS, lens_phi, dtype=float)
-    lens_extra = {}
-    if innermost is not None:
-        # The sight line through the lens with this closest approach, rotated to the lens's angle.
-        sight = _sightline(innermost)
-        plasma_r[column] = sight['plasma_r']
-        plasma_phi[column] = lens_phi + sight['plasma_phi']
-        lens_extra = {'LENS_R': np.array([2.735])}
     description = {
         'LENS_PHI': np.array([lens_phi], dtype=np.float32),
         'BEAMGEOMETRY': geometry,
         'PLASMA_R': plasma_r,
         'PLASMA_PHI': plasma_phi,
     }
-    description.update(lens_extra)
     description.update(leaves or {})
     return {'lens_phi': lens_phi, 'beamid': beamid, 'description': description,
             'time_length': time_length}
@@ -289,19 +250,19 @@ def _names(composed) -> list:
     return composed['charge_exchange.channel.description'].tolist()
 
 
-def test_description_uses_beamid_and_the_innermost_radius():
-    """The hfs group comes from each chord's innermost radius against the fixed threshold."""
+def test_description_uses_the_radius_at_the_viewed_beam():
+    """The hfs group comes from PLASMA_R at the viewed beam against HFS_BEAM_RADIUS."""
     channels = {
         'TANGENTIAL': {
-            1: _chan(318.1, column=0, innermost=1.60, beamid=[b'030L', b'30R']),   # hfs
-            10: _chan(346.3, column=2, innermost=2.20, beamid=[b'330L']),           # edge
-            17: _chan(318.1, column=0, innermost=1.70, beamid=[b'030L']),           # core
-            26: _chan(163.7, column=6, innermost=1.80, beamid=[b'210L']),           # core 210
-            50: _chan(318.1, column=0, innermost=1.50, beamid=[b'030L']),           # hfs
+            1: _chan(318.1, column=0, radius=1.60, beamid=[b'030L', b'30R']),   # hfs
+            10: _chan(346.3, column=2, radius=2.20, beamid=[b'330L']),           # edge
+            17: _chan(318.1, column=0, radius=1.70, beamid=[b'030L']),           # core
+            26: _chan(163.7, column=6, radius=1.80, beamid=[b'210L']),           # core 210
+            50: _chan(318.1, column=0, radius=1.50, beamid=[b'030L']),           # hfs
         },
         'VERTICAL': {
-            3: _chan(314.8, column=2, innermost=1.90, beamid=[b'330R']),
-            30: _chan(331.3, column=2, innermost=2.25, beamid=None),
+            3: _chan(314.8, column=2, radius=1.90, beamid=[b'330R']),
+            30: _chan(331.3, column=2, radius=2.25, beamid=None),
         },
     }
 
