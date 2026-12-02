@@ -55,14 +55,33 @@ ROMAN_DIGITS = {'I': 1, 'V': 5, 'X': 10}
 CER_ANALYSIS_TYPES = ('CERAUTO', 'CERFIT', 'CERQUICK')
 DEFAULT_CER_ANALYSIS_TYPE = 'CERAUTO'
 
-# CALIBRATION leaves loaded per channel, as the tree names them. Loaded only where the tree
-# holds data, so a missing one -- DISPERSION, WAVELENGTH, FIDUCUAL, FIDUCIAL_ERR or RDSPERR
-# on some shots -- leaves the channel valid. The tree spells the fiducial node FIDUCUAL.
-# LINEID is loaded by the _lineid spec; these leaves are not used for anything else.
+# CALIBRATION leaves loaded per channel, under the names the tree gives them. Loaded only where
+# the tree holds data, so a missing one -- DISPERSION, WAVELENGTH, FIDUCUAL, FIDUCIAL_ERR or
+# RDSPERR on some shots -- leaves the channel valid. LINEID is loaded by the _lineid spec.
 CALIBRATION_LEAVES = (
     'BEAMGEOMETRY', 'DISPERSION', 'FIDUCIAL_ERR', 'FIDUCUAL', 'LENS_PHI', 'LENS_R', 'LENS_Z',
     'PLASMA_PHI', 'PLASMA_R', 'PLASMA_Z', 'RDSPERR', 'WAVELENGTH',
 )
+
+# Internal names of the tree leaves the tree spells badly. The tree keeps its names; the
+# composer and everything built on it use these.
+CALIBRATION_INTERNAL_NAMES = {'FIDUCUAL': 'FIDUCIAL', 'RDSPERR': 'DISPERSION_ERR'}
+
+
+def calibration_name(leaf: str) -> str:
+    """Internal name of a CALIBRATION leaf, e.g. 'RDSPERR' -> 'DISPERSION_ERR'.
+
+    Parameters
+    ----------
+    leaf : str
+        The leaf name as the tree stores it, e.g. 'FIDUCUAL'.
+
+    Returns
+    -------
+    str
+        The name used inside the composer, e.g. 'FIDUCIAL'; the leaf itself if it is not renamed.
+    """
+    return CALIBRATION_INTERNAL_NAMES.get(leaf, leaf)
 
 # Beam names used when the tree carries no BEAM_ORDER: the order the BEAMGEOMETRY columns
 # are read against, as agreed for CER. Names carry no T suffix and no leading zeros.
@@ -1131,6 +1150,33 @@ class ChargeExchangeMapper(IDSMapper):
         if values is None:
             return list(DEFAULT_BEAM_ORDER)
         return [canonical_beam(value) for value in np.atleast_1d(values)]
+
+    def get_calibration(self, shot: int, raw_data: dict, sub: str, ch: int) -> Dict[str, np.ndarray]:
+        """Every CALIBRATION leaf the tree holds for one channel, keyed by internal name.
+
+        Parameters
+        ----------
+        shot : int
+            Shot number.
+        raw_data : dict
+            Fetched MDSplus data, as the composer holds it after resolve.
+        sub : str
+            MDSplus subsystem, 'TANGENTIAL' or 'VERTICAL'.
+        ch : int
+            1-based channel number.
+
+        Returns
+        -------
+        dict
+            Internal leaf name (see calibration_name) -> array, for the leaves the tree holds
+            for this channel. A leaf the tree lacks is absent from the dict, not an error.
+        """
+        values = {}
+        for leaf in CALIBRATION_LEAVES:
+            value = self._lookup(raw_data, shot, self._calibration_path(sub, ch, leaf))
+            if value is not None:
+                values[calibration_name(leaf)] = np.atleast_1d(value)
+        return values
 
     def _get_calibration_scalar(self, shot: int, raw_data: dict, sub: str, ch: int, leaf: str) -> Optional[float]:
         """First value of one CALIBRATION leaf of a channel, or None if the tree lacks it."""

@@ -11,6 +11,8 @@ import pytest
 
 from imas_composer import ImasComposer
 from imas_composer.ids.charge_exchange import (
+    CALIBRATION_INTERNAL_NAMES,
+    CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
     DEFAULT_BEAM_ORDER,
     HFS_RADIAL_MARGIN,
@@ -19,6 +21,7 @@ from imas_composer.ids.charge_exchange import (
     UNKNOWN_GEOMETRY_SUBSYSTEM,
     beam_angle_from_beamid,
     beam_angle_of,
+    calibration_name,
     canonical_beam,
     viewed_beam,
     _cer_subsystem,
@@ -266,7 +269,8 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
     return data
 
 
-def _resolve_and_compose(shot: int, channels: dict, beam_order=None) -> dict:
+def _resolve(shot: int, channels: dict, beam_order=None):
+    """Resolve the subsystem paths against a synthetic tree; return (composer, raw_data)."""
     composer = ImasComposer()
     paths = ['charge_exchange.channel.identifier', 'charge_exchange.channel.description']
     tree = _synthetic_tree(shot, channels, beam_order)
@@ -280,7 +284,11 @@ def _resolve_and_compose(shot: int, channels: dict, beam_order=None) -> dict:
             raw_data[requirement.as_key()] = tree[requirement.as_key()]
     else:
         pytest.fail(f'Could not resolve {paths} for shot {shot}')
+    return composer, raw_data, paths
 
+
+def _resolve_and_compose(shot: int, channels: dict, beam_order=None) -> dict:
+    composer, raw_data, paths = _resolve(shot, channels, beam_order)
     return composer.compose(paths, shot, raw_data)
 
 
@@ -453,3 +461,65 @@ def test_reference_channel_has_a_radius_where_hfs_is_defined(shot):
     _, radius = viewed_beam(geometry, list(DEFAULT_BEAM_ORDER), plasma_r)
 
     assert radius is not None and 1.0 < radius < 2.5
+
+
+# -----------------------------------------------------------------------------
+# Calibration leaf names
+# -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('leaf,internal', [
+    ('FIDUCUAL', 'FIDUCIAL'),
+    ('RDSPERR', 'DISPERSION_ERR'),
+    ('FIDUCIAL_ERR', 'FIDUCIAL_ERR'),
+    ('LENS_PHI', 'LENS_PHI'),
+    ('WAVELENGTH', 'WAVELENGTH'),
+])
+def test_calibration_leaves_have_their_internal_names(leaf, internal):
+    assert calibration_name(leaf) == internal
+
+
+def test_no_misspelt_name_survives_inside_the_composer():
+    """The tree's FIDUCUAL and RDSPERR are not used anywhere inside the composer's names."""
+    internal = {calibration_name(leaf) for leaf in CALIBRATION_LEAVES}
+
+    assert 'FIDUCUAL' not in internal and 'RDSPERR' not in internal
+    assert set(CALIBRATION_INTERNAL_NAMES.values()) <= internal
+
+
+def test_get_calibration_returns_internal_names_and_skips_missing_leaves():
+    """The accessor keys by internal name; a leaf the tree lacks is absent, not an error."""
+    channels = {'TANGENTIAL': {
+        1: _chan(318.1, radius=2.0, beamid=[b'030L'], leaves={
+            'FIDUCUAL': np.array([121.5]),
+            'RDSPERR': np.array([0.02]),
+        }),
+        17: _chan(318.1, radius=1.70, beamid=[b'030L']),
+    }, 'VERTICAL': {}}
+    composer, raw_data, _ = _resolve(MODERN_SHOT, channels, BEAM_ORDER_TREE)
+
+    values = composer._mappers['charge_exchange'].get_calibration(MODERN_SHOT, raw_data, 'TANGENTIAL', 1)
+
+    assert set(values) == {'LENS_PHI', 'BEAMGEOMETRY', 'PLASMA_R', 'FIDUCIAL', 'DISPERSION_ERR'}
+    np.testing.assert_allclose(values['FIDUCIAL'], [121.5])
+    np.testing.assert_allclose(values['DISPERSION_ERR'], [0.02])
+    assert 'FIDUCUAL' not in values and 'RDSPERR' not in values
+
+
+# -----------------------------------------------------------------------------
+# The tree itself
+# -----------------------------------------------------------------------------
+
+@pytest.mark.requires_mdsplus
+def test_every_loaded_leaf_exists_in_the_tree():
+    """Each name we request from the tree is a node the tree has, under its tree spelling."""
+    import MDSplus
+
+    connection = MDSplus.Connection('atlas.gat.com')
+    connection.openTree('IONS', MODERN_SHOT)
+    names = np.atleast_1d(connection.get(
+        'getnci("CER.CALIBRATION.TANGENTIAL.CHANNEL*:*","fullpath")').data())
+    leaves = {str(name.decode() if isinstance(name, bytes) else name).split(':')[-1].strip()
+              for name in names}
+
+    missing = set(CALIBRATION_LEAVES) - leaves
+    assert not missing, f'the tree has no leaf named {sorted(missing)}'
