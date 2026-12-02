@@ -37,9 +37,10 @@ fields:
   - channel.beam_intersection.r
   - channel.beam_intersection.z
   - channel.beam_intersection.phi
-# BEAMID per channel as integers indexed by beam_order; -1 no beam, -2 both sources of an angle.
-# The time base is not yet established in the tree, so no time is stored.
+# BEAMID per channel as beam names ('30L', '330B', '' for no beam), strings so that nothing
+# averages over them, with TIME in seconds as its time. Kept only where the two have the same length.
   - channel.beamid.data
+  - channel.beamid.time
   - channel.position.r.data
   - channel.position.r.time
   - channel.position.z.data

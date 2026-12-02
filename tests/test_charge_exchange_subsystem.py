@@ -11,8 +11,6 @@ import pytest
 
 from imas_composer import ImasComposer
 from imas_composer.ids.charge_exchange import (
-    BEAMID_BOTH_SOURCES,
-    BEAMID_NO_BEAM,
     CALIBRATION_INTERNAL_NAMES,
     CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
@@ -23,7 +21,6 @@ from imas_composer.ids.charge_exchange import (
     UNKNOWN_GEOMETRY_SUBSYSTEM,
     beam_angle_from_beamid,
     beam_angle_of,
-    beam_index,
     calibration_name,
     canonical_beam,
     viewed_beam,
@@ -198,7 +195,7 @@ def test_viewed_beam_past_the_order_keeps_the_radius():
 # Through the resolve-compose loop, on a synthetic tree
 # -----------------------------------------------------------------------------
 
-def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None):
+def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None, time_length=None):
     """Synthetic CALIBRATION description of one channel.
 
     Parameters
@@ -224,7 +221,8 @@ def _chan(lens_phi, column=0, radius=1.8, beamid=None, leaves=None):
         'PLASMA_R': plasma_r,
     }
     description.update(leaves or {})
-    return {'lens_phi': lens_phi, 'beamid': beamid, 'description': description}
+    return {'lens_phi': lens_phi, 'beamid': beamid, 'description': description,
+            'time_length': time_length}
 
 
 def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
@@ -255,6 +253,10 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
             beamid_names.append(name.encode())
             beamid_lengths.append(len(spec['beamid']))
             data[(name, shot, 'IONS')] = np.array(spec['beamid'], dtype=object)
+            # TIME of the channel in ms; the composer asks for it in seconds. Same length as BEAMID.
+            length = spec['time_length'] or len(spec['beamid'])
+            time_ms = np.linspace(300.0, 4200.0, length)
+            data[(f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}.TIME/1000', shot, 'IONS')] = time_ms / 1000.0
         data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:TIME","LENGTH")', shot, 'IONS')] = time_lengths
         data[(f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","LENGTH")', shot, 'IONS')] = np.array(leaf_lengths, int)
         data[(f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","fullpath")', shot, 'IONS')] = np.array(
@@ -535,28 +537,8 @@ def test_every_loaded_leaf_exists_in_the_tree():
 # Beam index, lens, per-beam calibration and BEAMID as integers
 # -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize('sample,expected', [
-    (b'030L', 0),
-    ('30R', 1),
-    ('330L', 2),
-    ('330R', 3),
-    (b'330B', BEAMID_BOTH_SOURCES),
-    (b'', BEAMID_NO_BEAM),
-    ('150L', 4),
-    ('garbage', BEAMID_NO_BEAM),
-])
-def test_beamid_sample_is_its_beam_order_index(sample, expected):
-    order = ['30L', '30R', '330L', '330R', '150L', '150R', '210L', '210R']
-
-    assert beam_index(sample, order) == expected
-
-
-def test_beamid_sample_without_beam_order_has_no_index():
-    assert beam_index(b'030L', None) == BEAMID_NO_BEAM
-
-
-def test_beamid_data_is_integers_indexed_by_beam_order():
-    """BEAMID samples come out as beam_order indices, one array per channel."""
+def test_beamid_is_a_string_per_sample_and_never_averaged_over():
+    """BEAMID comes out as beam names: canonical strings, '' for no beam, '330B' for both."""
     channels = {'TANGENTIAL': {
         1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'', b'330B']),
         9: _chan(346.3, radius=2.2, beamid=None),
@@ -566,7 +548,34 @@ def test_beamid_data_is_integers_indexed_by_beam_order():
                                     paths=['charge_exchange.channel.beamid.data'])
     data = composed['charge_exchange.channel.beamid.data']
 
-    assert [list(map(int, row)) for row in data] == [[0, 1, -1, -2], []]
+    assert [list(row) for row in data] == [['30L', '30R', '', '330B'], []]
+    assert all(isinstance(name, str) for row in data for name in row)
+
+
+def test_beamid_and_time_of_different_lengths_are_both_left_out():
+    """Pairing a beam with the wrong time is worse than leaving the channel without BEAMID."""
+    channels = {'TANGENTIAL': {
+        1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'330B'], time_length=2),
+    }, 'VERTICAL': {}}
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.beamid.data',
+                                           'charge_exchange.channel.beamid.time'])
+
+    assert [list(row) for row in composed['charge_exchange.channel.beamid.data']] == [[]]
+    assert [list(row) for row in composed['charge_exchange.channel.beamid.time']] == [[]]
+
+
+def test_beamid_time_is_set_on_the_same_length_as_beamid():
+    """TIME in seconds, one value per BEAMID sample, when the two have the same length."""
+    channels = {'TANGENTIAL': {1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'330B'])},
+                'VERTICAL': {}}
+    composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
+                                    paths=['charge_exchange.channel.beamid.data',
+                                           'charge_exchange.channel.beamid.time'])
+    data = composed['charge_exchange.channel.beamid.data']
+    time = composed['charge_exchange.channel.beamid.time']
+
+    assert len(data[0]) == len(time[0]) == 3
 
 
 def test_lens_is_nan_for_a_channel_whose_tree_lacks_it():
@@ -652,5 +661,6 @@ def test_new_fields_have_consistent_shapes_on_real_shots(shot):
     assert intersection.shape == (n_channel, n_beam)
 
     for row in out['charge_exchange.channel.beamid.data']:
-        values = np.asarray(row, dtype=int)
-        assert np.all((values >= BEAMID_BOTH_SOURCES) & (values < n_beam)), values
+        assert all(isinstance(name, str) for name in row)
+        assert all(name in ('', *out['charge_exchange.beam_order'])
+                   or name.endswith('B') for name in row), row

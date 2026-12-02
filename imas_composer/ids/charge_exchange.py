@@ -189,39 +189,6 @@ def beam_angle_from_beamid(beamid_values) -> Optional[str]:
     return max(set(angles), key=angles.count)
 
 
-# BEAMID value for a sample with no beam on.
-BEAMID_NO_BEAM = -1
-# BEAMID value for a sample where both sources of an angle are on ('330B'); no BEAM_ORDER entry
-# names both, so it has no index of its own.
-BEAMID_BOTH_SOURCES = -2
-
-
-def beam_index(sample, beam_order) -> int:
-    """Index of one BEAMID sample in BEAM_ORDER, or a sentinel.
-
-    Parameters
-    ----------
-    sample : bytes, str or None
-        One BEAMID sample, e.g. b'030L', '330B' or ''.
-    beam_order : sequence of str or None
-        Canonical beam names in BEAM_ORDER order, e.g. ['30L', '30R', '330L', ...].
-
-    Returns
-    -------
-    int
-        The index of the sample's beam in beam_order; BEAMID_BOTH_SOURCES for a 'B' sample;
-        BEAMID_NO_BEAM for an empty sample or a beam the order does not list.
-    """
-    name = canonical_beam(sample)
-    if name is None:
-        return BEAMID_NO_BEAM
-    if name.endswith('B'):
-        return BEAMID_BOTH_SOURCES
-    if beam_order is None or name not in beam_order:
-        return BEAMID_NO_BEAM
-    return list(beam_order).index(name)
-
-
 def viewed_beam(beamgeometry, beam_order, plasma_r) -> Tuple[Optional[str], Optional[float]]:
     """Beam a chord views, and the radius at which it crosses it, from BEAMGEOMETRY.
 
@@ -777,7 +744,7 @@ class ChargeExchangeMapper(IDSMapper):
 
         self.specs["charge_exchange._beamid"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
-            depends_on=_beamid_name_deps,
+            depends_on=_active_deps + _beamid_name_deps,
             derive_requirements=self._derive_beamid_requirements,
             ids_path="charge_exchange._beamid",
             docs_file=self.DOCS_PATH
@@ -820,10 +787,8 @@ class ChargeExchangeMapper(IDSMapper):
                 docs_file=self.DOCS_PATH
             )
 
-        # BEAMID as integers indexed by BEAM_ORDER. Its time base is not established in the tree
-        # (see the report); the samples are stored without a time for now.
-        _beamid_deps = _active_deps + ["charge_exchange._beamid", "charge_exchange._beam_order",
-                                       "charge_exchange._beam_order_length"]
+        # BEAMID as beam names (strings, so that nothing averages over them), with TIME as its time.
+        _beamid_deps = _active_deps + ["charge_exchange._beamid"]
         self.specs["charge_exchange.channel.beamid.data"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=_beamid_deps,
@@ -831,6 +796,14 @@ class ChargeExchangeMapper(IDSMapper):
             ids_path="charge_exchange.channel.beamid.data",
             docs_file=self.DOCS_PATH
         )
+        self.specs["charge_exchange.channel.beamid.time"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_beamid_deps,
+            compose=self._compose_beamid_time,
+            ids_path="charge_exchange.channel.beamid.time",
+            docs_file=self.DOCS_PATH
+        )
+
         # ---- Public COMPUTED specs ----
         self.specs["charge_exchange.channel.identifier"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -1183,8 +1156,13 @@ class ChargeExchangeMapper(IDSMapper):
         active = self._get_active_channels(shot, raw_data)
         return np.array([f'impCER_{sub}{ch:02d}' for sub, ch in active])
 
+    def _time_seconds_path(self, sub: str, ch: int) -> str:
+        """TIME of a channel in seconds. BEAMID shares this time base where the lengths agree."""
+        return f'{self._cer_path(sub, ch, "TIME")}/1000'
+
     def _derive_beamid_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
-        """BEAMID time traces of the channels that carry samples, for this analysis type."""
+        """BEAMID samples, and the TIME of each active channel that has them."""
+        active = set(self._get_active_channels(shot, raw_data))
         requirements = []
         for sub in self.SUBSYSTEMS:
             lengths = self._lookup(raw_data, shot, self._beamid_nodes_path(sub, 'LENGTH'))
@@ -1197,6 +1175,9 @@ class ChargeExchangeMapper(IDSMapper):
                     continue
                 ch = int(match.group(1))
                 requirements.append(Requirement(self._beamid_path(sub, ch), shot, 'IONS'))
+                # TIME exists for every active channel; requesting it for an inactive one could fail.
+                if (sub, ch) in active:
+                    requirements.append(Requirement(self._time_seconds_path(sub, ch), shot, 'IONS'))
         return requirements
 
     def _derive_calibration_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
@@ -1352,20 +1333,32 @@ class ChargeExchangeMapper(IDSMapper):
         """Calibration leaves of one channel by internal name; see get_calibration."""
         return self.get_calibration(shot, raw_data, sub, ch)
 
-    def _compose_beamid_data(self, shot: int, raw_data: dict) -> ak.Array:
-        """BEAMID per active channel as integers indexed by BEAM_ORDER.
+    def _beamid_aligned(self, shot: int, raw_data: dict, sub: str, ch: int):
+        """BEAMID names and their times for one channel, or two empty lists.
 
-        Each sample is an index into charge_exchange.beam_order; BEAMID_NO_BEAM (-1) where no
-        beam was on and BEAMID_BOTH_SOURCES (-2) for 'B' samples. A channel without a BEAMID
-        node gets an empty array.
+        Both are kept only when the tree gives both and they have the same length. Where they
+        do not -- BEAMID on 160000, 150000 and 140000, and channels with a one-sample BEAMID and
+        no TIME -- neither is kept: pairing them would put a beam against the wrong time.
         """
-        order = self._get_beam_order(shot, raw_data)
-        result = []
-        for sub, ch in self._get_active_channels(shot, raw_data):
-            samples = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
-            result.append([] if samples is None
-                          else [beam_index(sample, order) for sample in np.atleast_1d(samples)])
-        return ak.Array(result)
+        samples = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
+        time = self._lookup(raw_data, shot, self._time_seconds_path(sub, ch))
+        if samples is None or time is None:
+            return [], []
+        names = [canonical_beam(sample) or '' for sample in np.atleast_1d(samples)]
+        time = np.atleast_1d(time)
+        if len(names) != time.size:
+            return [], []
+        return names, time
+
+    def _compose_beamid_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """BEAMID per active channel as beam names, e.g. '30L', '330B', or '' for no beam."""
+        return ak.Array([self._beamid_aligned(shot, raw_data, sub, ch)[0]
+                         for sub, ch in self._get_active_channels(shot, raw_data)])
+
+    def _compose_beamid_time(self, shot: int, raw_data: dict) -> ak.Array:
+        """TIME of each BEAMID sample per active channel, in seconds; empty where not aligned."""
+        return ak.Array([list(self._beamid_aligned(shot, raw_data, sub, ch)[1])
+                         for sub, ch in self._get_active_channels(shot, raw_data)])
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""
