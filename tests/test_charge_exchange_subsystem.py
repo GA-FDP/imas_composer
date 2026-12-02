@@ -15,10 +15,10 @@ from imas_composer.ids.charge_exchange import (
     CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
     DEFAULT_BEAM_ORDER,
+    LENS_PHI_TOLERANCE_DEG,
     HFS_INNERMOST_RADIUS,
-    LENS_PHI_DECIMALS,
-    UNKNOWN_GEOMETRY_SUBSYSTEM,
-    beam_angle_from_beamid,
+    LENS_PHI_TOLERANCE_DEG,
+    _lens_entry,
     beam_angle_of,
     calibration_name,
     canonical_beam,
@@ -38,57 +38,48 @@ SUB_LETTER = {'TANGENTIAL': 'T', 'VERTICAL': 'V'}
 # Naming
 # -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize('key,expected', sorted(CER_LENS_VIEWS.items()))
-def test_lens_names_its_beam_and_view_without_other_information(key, expected):
-    """With no BEAMID, no BEAMGEOMETRY and no sight line, the lens alone names the subsystem."""
+@pytest.mark.parametrize('key', sorted(CER_LENS_VIEWS))
+def test_lens_names_its_beam_and_view(key):
+    """Each tabled lens gives the beam and view in the table, when the beam is given."""
     letter, phi = key
     sub = 'TANGENTIAL' if letter == 'T' else 'VERTICAL'
-    angle, view = expected
+    angle, view = CER_LENS_VIEWS[key]
 
-    assert _cer_subsystem(sub, phi) == f'{letter}{angle}{view}'
-
-
-@pytest.mark.parametrize('noise', [-0.04, -0.01, 0.0, 0.01, 0.04])
-def test_float_noise_in_lens_angle_does_not_split_a_lens(noise):
-    """LENS_PHI is stored per channel, so chords behind one lens differ in the last bit."""
-    assert _cer_subsystem('TANGENTIAL', 318.1 + noise) == 'T30c'
+    assert _cer_subsystem(sub, phi, angle) == f'{letter}{angle}{view}'
 
 
-def test_lens_angles_are_separated_by_more_than_the_rounding():
-    rounding = 10.0 ** -LENS_PHI_DECIMALS
-    for letter in 'TV':
-        angles = sorted(phi for (l, phi) in CER_LENS_VIEWS if l == letter)
-
-        assert np.all(np.diff(angles) > rounding), f'{letter} lenses {angles} are too close'
+@pytest.mark.parametrize('noise', [-0.04, -0.01, 0.0, 0.01, 0.04, -2.0, 2.0])
+def test_a_few_degrees_of_calibration_do_not_move_a_chord_to_another_lens(noise):
+    """LENS_PHI carries calibration noise of a degree or two; the tolerance absorbs it."""
+    assert _cer_subsystem('TANGENTIAL', 318.1 + noise, '30') == 'T30c'
 
 
-@pytest.mark.parametrize('sub,phi,expected', [
-    ('TANGENTIAL', 318.1, 'T30c'),
-    ('TANGENTIAL', 343.5, 'T30m'),
-    ('TANGENTIAL', 346.3, 'T330e'),
-    ('TANGENTIAL', 163.7, 'T210c'),
-    ('VERTICAL', 314.8, 'V330c'),
-    ('VERTICAL', 331.3, 'V330e'),
-])
-def test_views_follow_the_agreed_rules(sub, phi, expected):
-    assert _cer_subsystem(sub, phi) == expected
+@pytest.mark.parametrize('key', sorted(CER_LENS_VIEWS))
+def test_each_lens_is_its_own_nearest_entry(key):
+    """No tabled lens is nearer to another tabled lens of the same system than to itself."""
+    letter, phi = key
+
+    assert _lens_entry(letter, phi) == CER_LENS_VIEWS[key]
 
 
-def test_beamid_angle_overrides_the_lens_angle():
-    assert _cer_subsystem('TANGENTIAL', 318.1, beam_angle='330') == 'T330c'
+def test_tolerance_is_ten_degrees():
+    assert LENS_PHI_TOLERANCE_DEG == pytest.approx(10.0)
 
 
-def test_unknown_lens_gets_its_own_group():
-    found = _cer_subsystem('TANGENTIAL', 99.4)
-
-    assert found == 'Tlens099'
-    assert _cer_subsystem('TANGENTIAL', 99.42) == found
-    assert _cer_subsystem('VERTICAL', 99.4) != found
+def test_lens_beyond_the_tolerance_is_an_error():
+    """A lens the table does not know is not named after its angle: the table must be extended first."""
+    with pytest.raises(ValueError, match='add the lens to CER_LENS_VIEWS'):
+        _cer_subsystem('TANGENTIAL', 99.4, '30')
 
 
-def test_missing_lens_angle_is_not_an_error():
-    assert _cer_subsystem('TANGENTIAL', None) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='T')
-    assert _cer_subsystem('VERTICAL', None) == UNKNOWN_GEOMETRY_SUBSYSTEM.format(sub='V')
+def test_missing_lens_angle_is_an_error():
+    with pytest.raises(ValueError, match='no LENS_PHI'):
+        _cer_subsystem('TANGENTIAL', None, '30')
+
+
+def test_beamgeometry_beam_is_the_name_even_when_the_lens_says_otherwise():
+    """The beam a chord views comes from BEAMGEOMETRY, not from its lens."""
+    assert _cer_subsystem('TANGENTIAL', 318.1, '330') == 'T330c'
 
 
 # -----------------------------------------------------------------------------
@@ -191,18 +182,6 @@ def test_beam_angle_of():
     assert beam_angle_of(None) is None
 
 
-@pytest.mark.parametrize('samples,expected', [
-    ([b'030L', b'030R', b''], '30'),
-    ([b'330B'], '330'),
-    (['210L', '210R', '210L'], '210'),
-    ([b'030L'] * 5 + [b'030R'] * 3, '30'),
-    ([b''], None),
-    ([], None),
-])
-def test_beam_angle_from_beamid(samples, expected):
-    assert beam_angle_from_beamid(samples) == expected
-
-
 def test_viewed_beam_is_the_largest_geometric_factor():
     geometry = [0, 0, 0.4, 0, 0, 0, 0, 0]
     radii = [1.0, 1.0, 1.85, 1.0, 1.0, 1.0, 1.0, 1.0]
@@ -303,17 +282,22 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
                 leaf_names.append(name.encode())
                 leaf_lengths.append(np.atleast_1d(value).size)
                 data[(name, shot, 'IONS')] = np.atleast_1d(value)
+            # TIME of every active channel, in ms; the composer asks for it in seconds. BEAMID, where
+            # recorded, has one entry per TIME sample, blank where no beam was recorded.
+            if spec['time_length'] is not None:
+                length = spec['time_length']
+            elif spec['beamid'] is not None:
+                length = sum(1 for name in spec['beamid'] if name)
+            else:
+                length = 5
+            time_ms = np.linspace(300.0, 4200.0, length)
+            data[(f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}.TIME/1000', shot, 'IONS')] = time_ms / 1000.0
             if spec['beamid'] is None:
                 continue
             name = f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}:BEAMID'
             beamid_names.append(name.encode())
             beamid_lengths.append(len(spec['beamid']))
             data[(name, shot, 'IONS')] = np.array(spec['beamid'], dtype=object)
-            # TIME of the channel in ms; the composer asks for it in seconds. Same length as BEAMID.
-            # BEAMID has one entry per TIME sample, blank where no beam was recorded.
-            length = spec['time_length'] or sum(1 for name in spec['beamid'] if name)
-            time_ms = np.linspace(300.0, 4200.0, length)
-            data[(f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}.TIME/1000', shot, 'IONS')] = time_ms / 1000.0
         data[(f'getnci("CER.CERAUTO.{sub}.CHANNEL*:TIME","LENGTH")', shot, 'IONS')] = time_lengths
         data[(f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","LENGTH")', shot, 'IONS')] = np.array(leaf_lengths, int)
         data[(f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","fullpath")', shot, 'IONS')] = np.array(
@@ -407,16 +391,15 @@ def test_beamgeometry_names_the_beam_when_beamid_is_absent():
     assert _names(composed) == ['T330c']
 
 
-def test_lens_names_the_beam_when_the_tree_has_no_beam_data():
-    """No BEAMID and no BEAMGEOMETRY: the lens angle names the beam and there is no hfs."""
+def test_a_chord_without_beamgeometry_takes_its_lens_angle():
+    """No positive BEAMGEOMETRY: the beam angle is the lens's, from the table."""
     channels = {'TANGENTIAL': {
-        1: dict(_chan(318.1), description={'LENS_PHI': np.array([318.1], dtype=np.float32)}),
-        17: dict(_chan(318.1), description={'LENS_PHI': np.array([318.1], dtype=np.float32)}),
+        1: dict(_chan(346.3), description={'LENS_PHI': np.array([346.3], dtype=np.float32)}),
     }, 'VERTICAL': {}}
 
     composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE)
 
-    assert _names(composed) == ['T30c', 'T30c']
+    assert _names(composed) == ['T330e']
 
 
 def test_missing_optional_leaves_leave_the_channel_valid():
@@ -496,13 +479,15 @@ def test_beamid_angle_agrees_with_the_beamgeometry_angle(shot):
                 plasma_r = np.atleast_1d(connection.get(base + ':PLASMA_R').data())
             except MDSplus.MdsException:
                 continue
-            by_id = beam_angle_from_beamid(samples)
+            names = [canonical_beam(sample) for sample in samples]
+            names = [name for name in names if name]
             beam, _ = viewed_beam(geometry, order, plasma_r)
-            if by_id is None or beam is None:
+            if not names or beam is None:
                 continue
             checked += 1
-            if by_id != beam_angle_of(beam):
-                disagreements.append(f'{SUB_LETTER[sub]}{ch:02d} BEAMID {by_id} BEAMGEOMETRY {beam}')
+            beamid_angles = {beam_angle_of(name) for name in names}
+            if beamid_angles != {beam_angle_of(beam)}:
+                disagreements.append(f'{SUB_LETTER[sub]}{ch:02d} BEAMID {sorted(beamid_angles)} BEAMGEOMETRY {beam}')
 
     if not checked:
         pytest.skip(f'shot {shot} carries no chord with both BEAMID and BEAMGEOMETRY')
@@ -615,14 +600,15 @@ def test_beamid_keeps_only_the_recorded_samples_as_beam_names():
     """Blank BEAMID entries are not samples; the rest are canonical strings, '330B' for both."""
     channels = {'TANGENTIAL': {
         1: _chan(318.1, radius=1.8, beamid=[b'030L', b'030R', b'', b'330B']),
-        9: _chan(346.3, radius=2.2, beamid=None),
+        9: _chan(346.3, column=2, radius=2.2, beamid=None),
     }, 'VERTICAL': {}}
 
     composed = _resolve_and_compose(MODERN_SHOT, channels, BEAM_ORDER_TREE,
                                     paths=['charge_exchange.channel.beamid.data'])
     data = composed['charge_exchange.channel.beamid.data']
 
-    assert [list(row) for row in data] == [['30L', '30R', '330B'], []]
+    # Channel 9 has no BEAMID node: both sources of its beam, '330B', one name per TIME sample.
+    assert [list(row) for row in data] == [['30L', '30R', '330B'], ['330B'] * 5]
     assert all(isinstance(name, str) for row in data for name in row)
 
 
