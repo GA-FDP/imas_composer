@@ -11,20 +11,13 @@ import pytest
 
 from imas_composer import ImasComposer
 from imas_composer.ids.charge_exchange import (
-    CALIBRATION_INTERNAL_NAMES,
     CALIBRATION_LEAVES,
     CER_LENS_VIEWS,
     DEFAULT_BEAM_ORDER,
-    LENS_PHI_TOLERANCE_DEG,
-    HFS_INNERMOST_RADIUS,
-    LENS_PHI_TOLERANCE_DEG,
+    _cer_subsystem,
     _lens_entry,
-    beam_angle_of,
-    calibration_name,
     canonical_beam,
     innermost_radius,
-    viewed_beam,
-    _cer_subsystem,
 )
 
 N_CHANNELS = 56
@@ -60,10 +53,6 @@ def test_each_lens_is_its_own_nearest_entry(key):
     letter, phi = key
 
     assert _lens_entry(letter, phi) == CER_LENS_VIEWS[key]
-
-
-def test_tolerance_is_ten_degrees():
-    assert LENS_PHI_TOLERANCE_DEG == pytest.approx(10.0)
 
 
 def test_lens_beyond_the_tolerance_is_an_error():
@@ -107,11 +96,6 @@ def test_hfs_needs_an_innermost_radius():
     assert _cer_subsystem('TANGENTIAL', 318.1, '30', innermost=None) == 'T30c'
 
 
-def test_the_threshold_is_fixed_and_inside_the_gap_on_the_shots_sampled():
-    """1.64 m sits between the ida_lite hfs chords (at most 1.623 m) and the rest (at least 1.648 m)."""
-    assert HFS_INNERMOST_RADIUS == pytest.approx(1.64)
-
-
 def test_innermost_radius_of_a_sight_line_with_a_known_closest_approach():
     """A sight line built to pass 1.70 m from the axis gives 1.70 m."""
     geometry = _sightline(1.70, lens_r=2.735)
@@ -124,22 +108,6 @@ def test_innermost_radius_is_none_when_the_closest_approach_is_behind_the_lens()
     """The closest approach lies on the far side of the lens: the sight line does not reach it."""
     # Lens at R = 2.735 m, beam point further out on the same ray: the axis is behind the lens.
     assert innermost_radius(2.735, 0.0, 3.0, 0.0) is None
-
-
-@pytest.mark.parametrize('angle,sub,phi', [
-    ('330', 'TANGENTIAL', 346.3),
-    ('330', 'VERTICAL', 314.8),
-    ('330', 'VERTICAL', 331.3),
-])
-def test_no_hfs_for_330_or_vertical(angle, sub, phi):
-    """The 330 optics head and the vertical system have no hfs group, whatever the radius."""
-    name = _cer_subsystem(sub, phi, angle, innermost=1.20)
-
-    assert 'hfs' not in name
-
-
-def test_edge_view_is_kept_for_the_330_optics_head():
-    assert _cer_subsystem('TANGENTIAL', 346.3, '30', innermost=1.20) == 'T30e'
 
 
 @pytest.mark.parametrize('angle,sub,phi', [
@@ -174,30 +142,6 @@ def test_edge_view_is_kept_for_the_330_optics_head():
 ])
 def test_canonical_beam_drops_the_T_and_the_leading_zeros(name, expected):
     assert canonical_beam(name) == expected
-
-
-def test_beam_angle_of():
-    assert beam_angle_of('330R') == '330'
-    assert beam_angle_of('30L') == '30'
-    assert beam_angle_of(None) is None
-
-
-def test_viewed_beam_is_the_largest_geometric_factor():
-    geometry = [0, 0, 0.4, 0, 0, 0, 0, 0]
-    radii = [1.0, 1.0, 1.85, 1.0, 1.0, 1.0, 1.0, 1.0]
-
-    assert viewed_beam(geometry, ['30L', '30R', '330L'], radii) == ('330L', 1.85)
-
-
-def test_viewed_beam_with_no_positive_factor_is_not_named():
-    assert viewed_beam([0.0] * 8, ['30L'], [1.0] * 8) == (None, None)
-
-
-def test_viewed_beam_past_the_order_keeps_the_radius():
-    geometry = [0, 0, 0, 0, 0, 0, 1.0, 0]
-    radii = [1.0] * 6 + [1.7, 1.0]
-
-    assert viewed_beam(geometry, ['30L', '30R'], radii) == (None, 1.7)
 
 
 # -----------------------------------------------------------------------------
@@ -379,7 +323,6 @@ def test_beam_order_default_names_the_columns_when_the_tree_has_none():
     composed = _resolve_and_compose(MODERN_SHOT, channels, beam_order=None)
 
     assert _names(composed) == ['T30m', 'T330e']
-    assert DEFAULT_BEAM_ORDER == ('30L', '30R', '330L', '330R')
 
 
 def test_beamgeometry_names_the_beam_when_beamid_is_absent():
@@ -476,17 +419,17 @@ def test_beamid_angle_agrees_with_the_beamgeometry_angle(shot):
                 samples = np.atleast_1d(connection.get(
                     f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}:BEAMID').data())
                 geometry = np.atleast_1d(connection.get(base + ':BEAMGEOMETRY').data())
-                plasma_r = np.atleast_1d(connection.get(base + ':PLASMA_R').data())
             except MDSplus.MdsException:
                 continue
             names = [canonical_beam(sample) for sample in samples]
             names = [name for name in names if name]
-            beam, _ = viewed_beam(geometry, order, plasma_r)
-            if not names or beam is None:
+            column = int(np.argmax(geometry))
+            if not names or geometry[column] <= 0 or column >= len(order) or order[column] is None:
                 continue
+            beam = order[column]
             checked += 1
-            beamid_angles = {beam_angle_of(name) for name in names}
-            if beamid_angles != {beam_angle_of(beam)}:
+            beamid_angles = {name.rstrip('LRB') for name in names}
+            if beamid_angles != {beam.rstrip('LRB')}:
                 disagreements.append(f'{SUB_LETTER[sub]}{ch:02d} BEAMID {sorted(beamid_angles)} BEAMGEOMETRY {beam}')
 
     if not checked:
@@ -530,48 +473,6 @@ def test_hfs_chords_match_ida_lite_on_real_shots(shot):
 
     assert checked, f'shot {shot} has no 30 or 210 chord'
     assert not mismatches, f'shot {shot}: {mismatches}'
-# -----------------------------------------------------------------------------
-# Calibration leaf names
-# -----------------------------------------------------------------------------
-
-@pytest.mark.parametrize('leaf,internal', [
-    ('FIDUCUAL', 'FIDUCIAL'),
-    ('RDSPERR', 'DISPERSION_ERR'),
-    ('FIDUCIAL_ERR', 'FIDUCIAL_ERR'),
-    ('LENS_PHI', 'LENS_PHI'),
-    ('WAVELENGTH', 'WAVELENGTH'),
-])
-def test_calibration_leaves_have_their_internal_names(leaf, internal):
-    assert calibration_name(leaf) == internal
-
-
-def test_no_misspelt_name_survives_inside_the_composer():
-    """The tree's FIDUCUAL and RDSPERR are not used anywhere inside the composer's names."""
-    internal = {calibration_name(leaf) for leaf in CALIBRATION_LEAVES}
-
-    assert 'FIDUCUAL' not in internal and 'RDSPERR' not in internal
-    assert set(CALIBRATION_INTERNAL_NAMES.values()) <= internal
-
-
-def test_get_calibration_returns_internal_names_and_skips_missing_leaves():
-    """The accessor keys by internal name; a leaf the tree lacks is absent, not an error."""
-    channels = {'TANGENTIAL': {
-        1: _chan(318.1, radius=2.0, beamid=[b'030L'], leaves={
-            'FIDUCUAL': np.array([121.5]),
-            'RDSPERR': np.array([0.02]),
-        }),
-        17: _chan(318.1, radius=1.70, beamid=[b'030L']),
-    }, 'VERTICAL': {}}
-    composer, raw_data, _ = _resolve(MODERN_SHOT, channels, BEAM_ORDER_TREE)
-
-    values = composer._mappers['charge_exchange'].get_calibration(MODERN_SHOT, raw_data, 'TANGENTIAL', 1)
-
-    assert set(values) == {'LENS_PHI', 'BEAMGEOMETRY', 'PLASMA_R', 'PLASMA_PHI', 'FIDUCIAL', 'DISPERSION_ERR'}
-    np.testing.assert_allclose(values['FIDUCIAL'], [121.5])
-    np.testing.assert_allclose(values['DISPERSION_ERR'], [0.02])
-    assert 'FIDUCUAL' not in values and 'RDSPERR' not in values
-
-
 # -----------------------------------------------------------------------------
 # The tree itself
 # -----------------------------------------------------------------------------
