@@ -55,6 +55,26 @@ ROMAN_DIGITS = {'I': 1, 'V': 5, 'X': 10}
 CER_ANALYSIS_TYPES = ('CERAUTO', 'CERFIT', 'CERQUICK')
 DEFAULT_CER_ANALYSIS_TYPE = 'CERAUTO'
 
+# CALIBRATION leaves loaded per channel, as the tree names them. Loaded only where the tree
+# holds data, so a missing one -- DISPERSION, WAVELENGTH, FIDUCUAL, FIDUCIAL_ERR or RDSPERR
+# on some shots -- leaves the channel valid. The tree spells the fiducial node FIDUCUAL.
+# LINEID is loaded by the _lineid spec; these leaves are not used for anything else.
+CALIBRATION_LEAVES = (
+    'BEAMGEOMETRY', 'DISPERSION', 'FIDUCIAL_ERR', 'FIDUCUAL', 'LENS_PHI', 'LENS_R', 'LENS_Z',
+    'PLASMA_PHI', 'PLASMA_R', 'PLASMA_Z', 'RDSPERR', 'WAVELENGTH',
+)
+
+# Beam names used when the tree carries no BEAM_ORDER: the order the BEAMGEOMETRY columns
+# are read against, as agreed for CER. Names carry no T suffix and no leading zeros.
+DEFAULT_BEAM_ORDER = ('30L', '30R', '330L', '330R')
+
+# Channel whose radius sets the hfs threshold of the tangential 30 and 210 chords.
+HFS_REFERENCE_CHANNEL = 17
+# A chord is hfs when its radius is this far (m) inboard of the reference channel's radius.
+HFS_RADIAL_MARGIN = 0.05
+# Beam angles whose chords have an hfs group.
+HFS_BEAM_ANGLES = ('30', '210')
+
 # Decimals LENS_PHI is rounded to before channels are grouped by it. The lens angle is stored
 # per channel, so two chords behind one lens can differ in the last float32 bit; one decimal
 # separates every lens installed over shots 136000-206000 (none agree to better than 2.8 deg).
@@ -64,8 +84,8 @@ LENS_PHI_DECIMALS = 1
 #
 # The lens is read off the tree once, over shots 136000-206000. Chords behind one lens share
 # the collection optics and therefore a calibration, so the lens is the grouping for
-# per-subsystem calibration factors. The beam angle here is only the fallback for a channel
-# whose BEAMID is not in the tree; see _cer_subsystem.
+# per-subsystem calibration factors. The beam angle here is only the last fallback, for a
+# chord with neither BEAMID nor BEAMGEOMETRY; see _cer_subsystem.
 #
 # View letters follow the rules agreed for CER:
 #   tangential, 330 beam from the single 330 optics head   -> 'e' (edge)
@@ -73,7 +93,6 @@ LENS_PHI_DECIMALS = 1
 #                                                              by the lens angle alone
 #   vertical                                                -> 'c' (core) or 'e' (edge),
 #                                                              by the lens position
-# Radial coverage is deliberately not used to choose a view.
 CER_LENS_VIEWS = {
     ('T', 318.1): ('30', 'c'),
     ('T', 343.5): ('30', 'm'),
@@ -84,12 +103,6 @@ CER_LENS_VIEWS = {
     ('V', 331.3): ('330', 'e'),
 }
 
-# hfs (high field side) chords of the tangential 30 and 210 beams. Until a physical separation
-# exists in the tree, any such channel numbered from HFS_FIRST_CHANNEL on is hfs. This is a
-# working assumption; see _cer_subsystem.
-HFS_FIRST_CHANNEL = 17
-HFS_BEAM_ANGLES = ('30', '210')
-
 # Subsystem of a chord behind a lens that CER_LENS_VIEWS does not know.
 UNKNOWN_LENS_SUBSYSTEM = '{sub}lens{phi:03.0f}'
 
@@ -97,38 +110,100 @@ UNKNOWN_LENS_SUBSYSTEM = '{sub}lens{phi:03.0f}'
 UNKNOWN_GEOMETRY_SUBSYSTEM = '{sub}unknown'
 
 
-def _beam_angle_from_beamid(beamid_values) -> Optional[str]:
-    """Most common beam angle over a BEAMID time trace, e.g. ['030L', '030R', ''] -> '30'.
+def _as_text(value) -> str:
+    """A tree string as text; bytes are decoded, anything else is converted."""
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def canonical_beam(name) -> Optional[str]:
+    """Beam name without the T suffix or leading zeros, e.g. '030L', '30LT' -> '30L'.
 
     Parameters
     ----------
-    beamid_values : iterable of bytes or str
-        BEAMID samples. Each is a three-digit beam angle followed by a side letter, 'L', 'R'
-        or 'B' (both), or empty when no beam was on.
+    name : bytes, str or None
+        A beam name as the tree stores it: BEAM_ORDER entries ('30LT'), BEAMID samples ('030L')
+        or empty.
 
     Returns
     -------
     str or None
-        The beam angle without leading zeros, or None if no sample names a beam.
+        The canonical name, e.g. '30L', '330R', '210B'; None if the name is empty or not a beam.
+    """
+    if name is None:
+        return None
+    text = _as_text(name)
+    match = re.fullmatch(r'\s*0*(\d+)([LRB]?)T?\s*', text)
+    if match is None:
+        return None
+    return f'{int(match.group(1))}{match.group(2)}'
+
+
+def beam_angle_of(beam: Optional[str]) -> Optional[str]:
+    """Toroidal angle of a canonical beam name, e.g. '30L' -> '30'; None for None."""
+    if beam is None:
+        return None
+    return beam.rstrip('LRB')
+
+
+def beam_angle_from_beamid(beamid_values) -> Optional[str]:
+    """Most common beam angle over a BEAMID time trace, e.g. ['030L', '30R', ''] -> '30'.
+
+    Parameters
+    ----------
+    beamid_values : iterable of bytes or str
+        BEAMID samples: a beam name, or empty when no beam was on.
+
+    Returns
+    -------
+    str or None
+        The beam angle, or None if no sample names a beam.
 
     Notes
     -----
-    The side letter is dropped on purpose. The left and right source of a beamline switch
-    during a shot, and a chord keeps its view of the beamline, so only the angle identifies
-    the subsystem.
+    The side is dropped on purpose: the left and right source of a beamline switch during a
+    shot, and the chord keeps its view of that beamline, so only the angle names the subsystem.
     """
-    angles = []
-    for value in beamid_values:
-        text = value.decode().strip() if isinstance(value, bytes) else str(value).strip()
-        if len(text) > 1 and text[-1] in 'LRB' and text[:-1].isdigit():
-            angles.append(str(int(text[:-1])))
+    angles = [beam_angle_of(canonical_beam(value)) for value in beamid_values]
+    angles = [angle for angle in angles if angle is not None]
     if not angles:
         return None
     return max(set(angles), key=angles.count)
 
 
-def _cer_subsystem(sub: str, lens_phi: Optional[float], channel: int,
-                   beam_angle: Optional[str] = None) -> str:
+def viewed_beam(beamgeometry, beam_order, plasma_r) -> Tuple[Optional[str], Optional[float]]:
+    """Beam a chord views, and the radius at which it crosses it, from BEAMGEOMETRY.
+
+    Parameters
+    ----------
+    beamgeometry : array-like or None
+        Geometric factor of each beam, one entry per BEAM_ORDER column.
+    beam_order : sequence of str
+        Canonical beam names, in the order of the BEAMGEOMETRY columns.
+    plasma_r : array-like or None
+        Radius at which the chord crosses each beam, in metres, in the same column order.
+
+    Returns
+    -------
+    tuple
+        (canonical beam name or None, radius in metres or None). The name is None when the
+        column has no entry in beam_order; the radius is None when the chord has no positive
+        geometric factor, since then it is not calibrated against any beam for this shot.
+    """
+    if beamgeometry is None or plasma_r is None:
+        return None, None
+    beamgeometry = np.atleast_1d(beamgeometry)
+    plasma_r = np.atleast_1d(plasma_r)
+    if not np.any(beamgeometry > 0):
+        return None, None
+    column = int(np.argmax(beamgeometry))
+    if column >= plasma_r.size:
+        return None, None
+    name = beam_order[column] if column < len(beam_order) else None
+    return name, float(plasma_r[column])
+
+
+def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: Optional[str] = None,
+                   radius: Optional[float] = None, reference_radius: Optional[float] = None) -> str:
     """Subsystem of one CER channel, e.g. 'T30c', 'T30hfs', 'T330e', 'V330c'.
 
     Parameters
@@ -137,11 +212,13 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], channel: int,
         MDSplus subsystem of the channel, 'TANGENTIAL' or 'VERTICAL'.
     lens_phi : float or None
         LENS_PHI of the channel in degrees, or None if the tree carries none.
-    channel : int
-        1-based channel number, used only by the hfs assumption.
     beam_angle : str or None
-        Beam angle the channel's BEAMID names, e.g. '30'. Overrides the angle in the lens
-        table when given; None when the tree carries no BEAMID for the channel.
+        Beam angle of the beam the channel views, e.g. '30', from BEAMID or BEAMGEOMETRY. When
+        None, the angle of its lens in CER_LENS_VIEWS is used.
+    radius : float or None
+        Radius at which the chord crosses the beam it views, in metres.
+    reference_radius : float or None
+        Radius of the reference channel HFS_REFERENCE_CHANNEL on the same shot, in metres.
 
     Returns
     -------
@@ -150,16 +227,11 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], channel: int,
 
     Notes
     -----
-    Beam angle: BEAMID when present, else the angle of the lens in CER_LENS_VIEWS. BEAMID
-    gives the beam per channel and per time, so it is the better source, and it is omitted
-    on shots where the tree does not carry it.
-
-    hfs: a working assumption, not a measurement. The tree gives no optics or geometry node
-    that separates the hfs chords of the 30 and 210 beams from their core neighbours: the
-    same lens, the same LINEID and the same beam are shared, and the radii at which the
-    chords cross the beam are not used here. Chords numbered HFS_FIRST_CHANNEL or higher on
-    those beams are therefore called hfs. The 330 optics head has no hfs chords, and the
-    vertical system has none either.
+    hfs: a tangential chord of the 30 or 210 beam whose radius is HFS_RADIAL_MARGIN inboard of
+    the reference channel's. The margin and the reference are the agreed rule, but the
+    reference's radius moves from shot to shot, so the threshold does too; see
+    tests/test_charge_exchange_subsystem.py. The 330 optics head and the vertical system have
+    no hfs group.
     """
     letter = sub[0]
     if lens_phi is None:
@@ -170,7 +242,9 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], channel: int,
 
     lens_angle, view = CER_LENS_VIEWS[(letter, lens_phi)]
     angle = beam_angle if beam_angle is not None else lens_angle
-    if letter == 'T' and view != 'e' and angle in HFS_BEAM_ANGLES and channel >= HFS_FIRST_CHANNEL:
+    if (letter == 'T' and view != 'e' and angle in HFS_BEAM_ANGLES
+            and radius is not None and reference_radius is not None
+            and radius < reference_radius - HFS_RADIAL_MARGIN):
         view = 'hfs'
     return f'{letter}{angle}{view}'
 
@@ -289,6 +363,23 @@ class ChargeExchangeMapper(IDSMapper):
     def _lens_phi_path(self, sub: str, ch: int) -> str:
         """MDSplus path for the toroidal angle of a channel's lens, in degrees."""
         return self._calibration_path(sub, ch, 'LENS_PHI')
+
+    def _calibration_nodes_path(self, sub: str, attribute: str) -> str:
+        """getnci over every CALIBRATION leaf of one subsystem, for all its channels.
+
+        attribute 'LENGTH' gives the number of samples per leaf and 'fullpath' its name. Both
+        come back in one order, so they are read together and the channel and leaf are taken
+        from the name rather than from the position.
+        """
+        return f'getnci("CER.CALIBRATION.{sub}.CHANNEL*:*","{attribute}")'
+
+    def _beam_order_path(self) -> str:
+        """MDSplus path for BEAM_ORDER: the beam each BEAMGEOMETRY column refers to."""
+        return '\\IONS::TOP.CER.CALIBRATION.BEAM_ORDER'
+
+    def _beam_order_length_path(self) -> str:
+        """getnci LENGTH of BEAM_ORDER; zero where the tree holds no BEAM_ORDER data."""
+        return 'getnci("CER.CALIBRATION.BEAM_ORDER","LENGTH")'
 
     def _beamid_path(self, sub: str, ch: int) -> str:
         """MDSplus path for the beam time trace of a channel, e.g. '030L' per sample.
@@ -486,11 +577,42 @@ class ChargeExchangeMapper(IDSMapper):
 
         # Toroidal angle of the lens of every chord, which channel.description is grouped
         # by; see _cer_subsystem.
-        self.specs["charge_exchange._lens_phi"] = IDSEntrySpec(
+        # CALIBRATION leaves of the active channels, plus the reference channel of the hfs rule.
+        # Read from the getnci LENGTH and fullpath arrays, so a leaf the tree lacks for a channel
+        # is simply not requested; the channel stays valid.
+        _calibration_name_deps = []
+        for sub in self.SUBSYSTEMS:
+            for attribute in ('LENGTH', 'fullpath'):
+                name = f"charge_exchange._calibration_nodes_{sub[0]}_{attribute.lower()}"
+                self.specs[name] = IDSEntrySpec(
+                    stage=RequirementStage.DIRECT,
+                    static_requirements=[Requirement(self._calibration_nodes_path(sub, attribute), 0, 'IONS')],
+                    ids_path=name,
+                    docs_file=self.DOCS_PATH
+                )
+                _calibration_name_deps.append(name)
+
+        self.specs["charge_exchange._calibration"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
-            depends_on=_active_deps,
-            derive_requirements=self._make_derive_fn(self._lens_phi_path),
-            ids_path="charge_exchange._lens_phi",
+            depends_on=_active_deps + _calibration_name_deps,
+            derive_requirements=self._derive_calibration_requirements,
+            ids_path="charge_exchange._calibration",
+            docs_file=self.DOCS_PATH
+        )
+
+        # BEAM_ORDER: present on most shots, not all. Requested only where the tree holds it.
+        self.specs["charge_exchange._beam_order_length"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[Requirement(self._beam_order_length_path(), 0, 'IONS')],
+            ids_path="charge_exchange._beam_order_length",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._beam_order"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=["charge_exchange._beam_order_length"],
+            derive_requirements=self._derive_beam_order_requirements,
+            ids_path="charge_exchange._beam_order",
             docs_file=self.DOCS_PATH
         )
 
@@ -626,7 +748,9 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        _lens_deps = _active_deps + ["charge_exchange._lens_phi", "charge_exchange._beamid"]
+        _lens_deps = _active_deps + [
+            "charge_exchange._calibration", "charge_exchange._beamid", "charge_exchange._beam_order",
+        ]
 
         self.specs["charge_exchange.channel.description"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -968,39 +1092,88 @@ class ChargeExchangeMapper(IDSMapper):
             if lengths is None or names is None:
                 continue
             for name, length in zip(np.atleast_1d(names), np.atleast_1d(lengths)):
-                text = name.decode() if isinstance(name, bytes) else str(name)
-                match = re.search(r'CHANNEL(\d+)', text)
+                match = re.search(r'CHANNEL(\d+)', _as_text(name))
                 if match is None or length <= 0:
                     continue
                 requirements.append(Requirement(self._beamid_path(sub, int(match.group(1))), shot, 'IONS'))
         return requirements
 
-    def _get_lens_phi(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[float]:
-        """LENS_PHI of one channel in degrees, or None if the tree does not carry it."""
-        lens_phi = self._lookup(raw_data, shot, self._lens_phi_path(sub, ch))
-        if lens_phi is None:
+    def _derive_calibration_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
+        """CALIBRATION leaves that hold data, for the active channels and the reference channel."""
+        wanted = set(self._get_active_channels(shot, raw_data))
+        wanted.add(('TANGENTIAL', HFS_REFERENCE_CHANNEL))
+        requirements = []
+        for sub in self.SUBSYSTEMS:
+            lengths = self._lookup(raw_data, shot, self._calibration_nodes_path(sub, 'LENGTH'))
+            names = self._lookup(raw_data, shot, self._calibration_nodes_path(sub, 'fullpath'))
+            if lengths is None or names is None:
+                continue
+            for name, length in zip(np.atleast_1d(names), np.atleast_1d(lengths)):
+                match = re.search(r'CHANNEL(\d+):(\w+)', _as_text(name))
+                if match is None or length <= 0:
+                    continue
+                ch, leaf = int(match.group(1)), match.group(2)
+                if leaf not in CALIBRATION_LEAVES or (sub, ch) not in wanted:
+                    continue
+                requirements.append(Requirement(self._calibration_path(sub, ch, leaf), shot, 'IONS'))
+        return requirements
+
+    def _derive_beam_order_requirements(self, shot: int, raw_data: dict) -> List[Requirement]:
+        """BEAM_ORDER, only where the tree holds it."""
+        length = self._lookup(raw_data, shot, self._beam_order_length_path())
+        if length is None or np.atleast_1d(length)[0] <= 0:
+            return []
+        return [Requirement(self._beam_order_path(), shot, 'IONS')]
+
+    def _get_beam_order(self, shot: int, raw_data: dict) -> List[Optional[str]]:
+        """Canonical beam names in BEAMGEOMETRY column order; DEFAULT_BEAM_ORDER if not in the tree."""
+        values = self._lookup(raw_data, shot, self._beam_order_path())
+        if values is None:
+            return list(DEFAULT_BEAM_ORDER)
+        return [canonical_beam(value) for value in np.atleast_1d(values)]
+
+    def _get_calibration_scalar(self, shot: int, raw_data: dict, sub: str, ch: int, leaf: str) -> Optional[float]:
+        """First value of one CALIBRATION leaf of a channel, or None if the tree lacks it."""
+        value = self._lookup(raw_data, shot, self._calibration_path(sub, ch, leaf))
+        if value is None:
             return None
-        return float(np.atleast_1d(lens_phi)[0])
+        return float(np.atleast_1d(value)[0])
+
+    def _get_viewed_beam(self, shot: int, raw_data: dict, sub: str, ch: int) -> Tuple[Optional[str], Optional[float]]:
+        """Beam a channel views and its radius on it, from BEAMGEOMETRY and PLASMA_R."""
+        beamgeometry = self._lookup(raw_data, shot, self._calibration_path(sub, ch, 'BEAMGEOMETRY'))
+        plasma_r = self._lookup(raw_data, shot, self._calibration_path(sub, ch, 'PLASMA_R'))
+        return viewed_beam(beamgeometry, self._get_beam_order(shot, raw_data), plasma_r)
 
     def _get_beam_angle(self, shot: int, raw_data: dict, sub: str, ch: int) -> Optional[str]:
-        """Beam angle named by the BEAMID of one channel, or None if it carries none."""
+        """Beam angle of a channel: from its BEAMID if the tree has one, else from BEAMGEOMETRY."""
         beamid = self._lookup(raw_data, shot, self._beamid_path(sub, ch))
-        if beamid is None:
-            return None
-        return _beam_angle_from_beamid(np.atleast_1d(beamid))
+        if beamid is not None:
+            angle = beam_angle_from_beamid(np.atleast_1d(beamid))
+            if angle is not None:
+                return angle
+        beam, _ = self._get_viewed_beam(shot, raw_data, sub, ch)
+        return beam_angle_of(beam)
 
     def _compose_description(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose the subsystem of every active channel, e.g. 'T30c', 'T30hfs', 'V330e'.
 
-        Each name is '{T,V}{beam angle}{view}'. The beam angle comes from BEAMID where the tree
-        carries it and from the lens otherwise; the view comes from the lens. See _cer_subsystem.
+        Each name is '{T,V}{beam angle}{view}'. The beam angle comes from BEAMID, else from
+        BEAMGEOMETRY, else from the lens; the view comes from the lens, and the hfs group of the
+        tangential 30 and 210 beams from the radius against HFS_REFERENCE_CHANNEL.
         """
-        active = self._get_active_channels(shot, raw_data)
-        return np.array([
-            _cer_subsystem(sub, self._get_lens_phi(shot, raw_data, sub, ch), ch,
-                           self._get_beam_angle(shot, raw_data, sub, ch))
-            for sub, ch in active
-        ])
+        _, reference_radius = self._get_viewed_beam(shot, raw_data, 'TANGENTIAL', HFS_REFERENCE_CHANNEL)
+        names = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            _, radius = self._get_viewed_beam(shot, raw_data, sub, ch)
+            names.append(_cer_subsystem(
+                sub,
+                self._get_calibration_scalar(shot, raw_data, sub, ch, 'LENS_PHI'),
+                self._get_beam_angle(shot, raw_data, sub, ch),
+                radius,
+                reference_radius,
+            ))
+        return np.array(names)
 
     def _compose_ion_label(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""
