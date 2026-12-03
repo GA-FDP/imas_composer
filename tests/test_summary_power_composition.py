@@ -191,11 +191,21 @@ def test_power_ohm_follows_the_efit_tree():
 
 
 # --------------------------------------------------------------- against MDSplus
-# Plausible DIII-D ranges for a whole shot, in W. Wide on purpose: these catch a
-# unit error (a factor of 1e3 or 1e6) or a sign flip, not a calibration drift.
+# Plausible DIII-D ranges for a whole shot, in W. Wide on purpose: these catch a unit
+# error (a factor of 1e3 or 1e6) or a sign flip, not a calibration drift.
+#
+# Set from the raw nodes on shots 200000, 202161, 203321, 203886, 204601 and 204602:
+#   PINJ          0 .. 3175-11190 kW   -> 0 .. 1.1e7 W  (kW confirmed: as W it would be 11 kW)
+#   ECHPWRC       -5.6e4 .. 3.0e6 W
+#   POH           -1.8e5 .. 1.1e6 W
+#   POWER_CORE    5.2e3 .. 5.0e6 W
+# The lower bounds are NOT zero: the ECH and bolometer digitizers sit on a slightly
+# negative baseline on every shot looked at, and the EFIT ohmic power goes negative too.
+# That is the case test_zero_and_negative_samples_are_kept exists for -- masking it the
+# way tau_energy masks its non-positive values would silently shorten these traces.
 PLAUSIBLE_RANGE = {
-    "summary.heating_current_drive.power_launched_nbi": (0.0, 3.0e7),
-    "summary.heating_current_drive.power_launched_ec": (0.0, 1.0e7),
+    "summary.heating_current_drive.power_launched_nbi": (-1.0e5, 3.0e7),
+    "summary.heating_current_drive.power_launched_ec": (-1.0e6, 1.0e7),
     "summary.global_quantities.power_ohm": (-1.0e7, 1.0e7),
     "summary.global_quantities.power_radiated_inside_lcfs": (-1.0e6, 2.0e7),
 }
