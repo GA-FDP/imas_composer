@@ -3,7 +3,7 @@
 #
 # OMAS source: charge_exchange_data() in d3d.py
 # MDSplus tree: IONS
-# Analysis type: CERQUICK (default)
+# Analysis type: CERAUTO (default; CERFIT or CERQUICK via cer_analysis_type)
 
 static_values: {}
 
@@ -16,6 +16,29 @@ subsystems:
 fields:
   - channel.identifier
   - channel.name
+# description: CER subsystem '{T,V}{beam angle}{view}', e.g. T30c, T30hfs, T330e, V330c. From CALIBRATION
+# LENS_PHI, BEAMGEOMETRY and PLASMA_R; see _cer_subsystem in charge_exchange.py.
+  - channel.description
+# Not in the IMAS data dictionary yet; the field names are the ones the composer will write.
+# beam_order: the beam of each BEAMGEOMETRY and PLASMA_* column, as canonical names (30L ...).
+  - beam_order
+# Per channel: the optics the chord looks through, and the calibration of its spectrum.
+  - channel.lens.r
+  - channel.lens.z
+  - channel.lens.phi
+  - channel.calibration.fiducial
+  - channel.calibration.fiducial_error
+  - channel.calibration.dispersion
+  - channel.calibration.dispersion_error
+# Per channel and beam (BEAM_ORDER order): geometric factor, and where the chord crosses the beam.
+  - channel.beam_geometry
+  - channel.beam_intersection.r
+  - channel.beam_intersection.z
+  - channel.beam_intersection.phi
+# BEAMID per channel as beam names ('30L', '330B'), strings so that nothing averages over
+# them: the non-empty BEAMID samples, which are one per TIME sample. TIME in seconds is channel.beamid.time.
+  - channel.beamid.data
+  - channel.beamid.time
   - channel.position.r.data
   - channel.position.r.time
   - channel.position.z.data

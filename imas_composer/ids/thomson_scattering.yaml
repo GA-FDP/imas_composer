@@ -7,6 +7,8 @@ static_values: {}
 fields:
   - channel.name
   - channel.identifier
+  - channel.description
+  - channel.laser_index
   - channel.position.r
   - channel.position.z
   - channel.position.phi
