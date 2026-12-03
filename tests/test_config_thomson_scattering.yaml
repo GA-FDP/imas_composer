@@ -5,6 +5,7 @@
 skip_fields: {
   "thomson_scattering.channel.name": "OMAS generates TS_{system}_r{lens}_{channel}, composer uses PTNAME where available",
   "thomson_scattering.channel.description": "OMAS does not map the subsystem",
+  "thomson_scattering.channel.reduced_chi_squared": "Not in the IMAS data dictionary, OMAS does not provide this",
   "thomson_scattering.channel.laser_index": "Not in the IMAS data dictionary, OMAS does not provide this"
 }
 

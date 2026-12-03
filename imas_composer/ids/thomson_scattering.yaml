@@ -9,6 +9,8 @@ fields:
   - channel.identifier
   - channel.description
   - channel.laser_index
+# reduced chi-squared (REDCHISQ) of the spectral fit, same shape as channel.n_e.data; not an IMAS field
+  - channel.reduced_chi_squared
   - channel.position.r
   - channel.position.z
   - channel.position.phi

@@ -133,6 +133,13 @@ def _cer_subsystem(sub: str, lens_phi: Optional[float], beam_angle: str, beam_ra
     return f'{letter}{beam_angle}{view}'
 
 
+# Chords behind the damaged CER mirror: their impurity density is unreliable in these shot ranges
+# (exclusive bounds), so it gets an extra relative systematic error. From IDA-LITE, CXRS.py.
+DAMAGED_MIRROR_CHANNELS = ('T04', 'T05', 'T06', 'T07', 'T21', 'T22', 'T25')
+DAMAGED_MIRROR_SHOTS = ((199605, 202310), (204842, np.inf))
+DAMAGED_MIRROR_RELATIVE_ERROR = 0.2
+IMPDENS_RELATIVE_ERROR = 0.05  # calibration of the impurity density, a guess
+
 # '<element><charge state in Roman numerals><upper-lower transition>', e.g. 'C VI 8-7'.
 # Spaces are optional and the transition levels may carry orbital letters ('C IV 6h-7i').
 LINEID_PATTERN = re.compile('([A-Z][a-z]*) *([A-Z]*) *([0-9]*[a-z]*-[0-9]*[a-z]*)')
@@ -175,6 +182,7 @@ def _parse_lineid(lineid, sub: str, ch: int) -> Dict:
     z_ion = _roman_to_int(roman)
     symbol = 'H' if element == 'D' else element
     return {'label': f'{round(a)}{symbol}{z_ion}',
+            'line': f'{element} {roman} {match.group(3)}',  # normalised LINEID, e.g. 'C VI 8-7'
             'a': a,
             'z_ion': float(z_ion),
             'z_n': float(z_n)}
@@ -353,6 +361,14 @@ class ChargeExchangeMapper(IDSMapper):
             depends_on=_active_deps,
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'TEMP')),
             ids_path="charge_exchange._t_i_data",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._intensity"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'INTENSITY')),
+            ids_path="charge_exchange._intensity",
             docs_file=self.DOCS_PATH
         )
 
@@ -693,6 +709,15 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        # Not in the IMAS data dictionary: the observed spectral line. One ion can be measured on several.
+        self.specs["charge_exchange.channel.ion.line"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_lineid_deps,
+            compose=self._compose_ion_line,
+            ids_path="charge_exchange.channel.ion.line",
+            docs_file=self.DOCS_PATH
+        )
+
         self.specs["charge_exchange.channel.ion.a"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=_lineid_deps,
@@ -762,6 +787,25 @@ class ChargeExchangeMapper(IDSMapper):
             depends_on=_active_deps + ["charge_exchange._impdens_err"] + _impdens_deps,
             compose=self._compose_n_i_error,
             ids_path="charge_exchange.channel.ion.n_i.data_error_upper",
+            docs_file=self.DOCS_PATH
+        )
+
+        # Not IMAS fields. error: [statistical, systematic] as for t_i; the systematic part holds the
+        # damaged-mirror term, see _compose_n_i_error_components.
+        self.specs["charge_exchange.channel.ion.n_i.error"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._impdens", "charge_exchange._impdens_err"] + _impdens_deps,
+            compose=self._compose_n_i_error_components,
+            ids_path="charge_exchange.channel.ion.n_i.error",
+            docs_file=self.DOCS_PATH
+        )
+
+        # Line intensity of the active charge exchange line, on the time base of t_i.
+        self.specs["charge_exchange.channel.ion.intensity.data"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._intensity"],
+            compose=self._compose_intensity_data,
+            ids_path="charge_exchange.channel.ion.intensity.data",
             docs_file=self.DOCS_PATH
         )
 
@@ -1073,6 +1117,10 @@ class ChargeExchangeMapper(IDSMapper):
         """Compose ion labels per channel, e.g. '12C6' for a channel fitting 'C VI 8-7'."""
         return np.array([s['label'] for s in self._get_ion_species(shot, raw_data)])[:, None]
 
+    def _compose_ion_line(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the observed spectral line per channel, e.g. 'C VI 8-7'."""
+        return np.array([s['line'] for s in self._get_ion_species(shot, raw_data)])[:, None]
+
     def _compose_ion_a(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose ion mass per channel (amu)."""
         return np.array([s['a'] for s in self._get_ion_species(shot, raw_data)])[:, None]
@@ -1368,6 +1416,41 @@ class ChargeExchangeMapper(IDSMapper):
             val = np.atleast_1d(impdens_err[ind])
             result.append(val if len(val) > 0 else np.array([]))
         return ak.Array(result)[:, None,...]
+
+    def _compose_n_i_error_components(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose ion density errors per channel, shape (2, n_time) per channel, as for t_i.error.
+
+        Element 0: statistical uncertainty (ERR_IMPDENS).
+        Element 1: systematic uncertainty: IMPDENS_RELATIVE_ERROR of the density, plus
+        DAMAGED_MIRROR_RELATIVE_ERROR for the chords behind the damaged mirror (DAMAGED_MIRROR_CHANNELS
+        in DAMAGED_MIRROR_SHOTS). Same rules as IDA-LITE (CXRS.py).
+        """
+        active = self._get_active_channels(shot, raw_data)
+        impdens = self._lookup(raw_data, shot, self._impdens_path())
+        impdens_err = self._lookup(raw_data, shot, self._impdens_err_path())
+        indices = self._lookup(raw_data, shot, self._impdens_indices_path())
+        array_order = self._get_array_order(shot, raw_data)
+        damaged = any(first < shot < last for first, last in DAMAGED_MIRROR_SHOTS)
+        result = []
+        for sub, ch in active:
+            ich = array_order.index(f'{sub[0:4]}{ch}')
+            ind = slice(indices[ich], indices[ich+1])
+            stat = np.atleast_1d(impdens_err[ind]).astype(float)
+            relative = IMPDENS_RELATIVE_ERROR
+            if damaged and f'{sub[0]}{ch:02d}' in DAMAGED_MIRROR_CHANNELS:
+                relative += DAMAGED_MIRROR_RELATIVE_ERROR
+            density = np.atleast_1d(impdens[ind])
+            systematic = np.where(density > 0, density * relative, 0.0)
+            result.append(np.stack([stat, systematic]))
+        return ak.Array(result)[:, None, ...]
+
+    def _compose_intensity_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the line intensity per channel (INTENSITY, tree units), on the time base of t_i."""
+        result = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            val = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'INTENSITY'))
+            result.append(np.atleast_1d(val) if val is not None else np.array([]))
+        return ak.Array(result)[:, None, ...]
 
     def _compose_zeff_data(self, shot: int, raw_data: dict) -> ak.Array:
         """Compose effective charge time series per channel (dimensionless).
