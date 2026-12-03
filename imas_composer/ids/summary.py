@@ -14,8 +14,20 @@ confinement times, stored energies, and power balance terms.
 Currently implemented:
   - summary.global_quantities.tau_energy.value  ← TRANSPORT.GLOBAL.TIMES.TAUE
   - summary.global_quantities.tau_energy.time   ← dim_of(TRANSPORT.GLOBAL.TIMES.TAUE)
+
+Power balance (see POWER_SIGNALS below for the nodes and the units they are
+stored in).  Each term keeps its own time base, because the four signals come
+from four trees digitised independently of each other; the DD's single
+``summary.time`` would force a resampling choice onto every consumer, so the
+per-quantity ``.time`` convention established by ``tau_energy`` is used instead:
+  - summary.heating_current_drive.power_launched_nbi   ← NB PINJ
+  - summary.heating_current_drive.power_launched_ec    ← RF ECH.TOTAL.ECHPWRC
+  - summary.global_quantities.power_ohm                ← EFIT RESULTS.CONFINEMENT.POWER:POH
+  - summary.global_quantities.power_radiated_inside_lcfs
+                                                       ← SPECTROSCOPY bolometer BOLFIT01
 """
 
+from dataclasses import dataclass
 from typing import Dict, List
 
 import numpy as np
@@ -25,15 +37,74 @@ from ..core import IDSEntrySpec, Requirement, RequirementStage
 from .base import IDSMapper
 
 
+@dataclass(frozen=True)
+class _PowerSignal:
+    """One DIII-D power trace and what it takes to turn it into IMAS watts.
+
+    Attributes:
+        mds_path: MDSplus node, or the format string ``'\\{efit_tree}::...'`` when
+            from_efit is True (the tree is only known at mapper construction).
+        treename: MDSplus tree, or None for the configured EFIT tree.
+        to_watts: Factor from the stored unit to W.  Only PINJ is not already in W.
+        from_efit: Whether the node lives in the configured EFIT tree, which also
+            means the requirement has to carry the EFIT run id in its shot number.
+    """
+
+    mds_path: str
+    treename: str = None
+    to_watts: float = 1.0
+    from_efit: bool = False
+
+
+# Power balance terms, keyed by the IDS path they fill (without the .value/.time leaf).
+POWER_SIGNALS = {
+    # Total injected neutral beam power, summed over the beamlines by the NB tree.
+    # Stored in kW.  This is power into the vessel, not power absorbed: shine-through
+    # and orbit losses are not subtracted, which is why it maps onto power_launched_nbi
+    # rather than power_nbi.
+    "summary.heating_current_drive.power_launched_nbi": _PowerSignal(
+        mds_path=r"\NB::TOP.PINJ", treename="NB", to_watts=1e3
+    ),
+    # Total gyrotron power at the launchers, already corrected ("C" suffix, the same
+    # node family as ec_launchers.beam.power_launched).  Stored in W.
+    "summary.heating_current_drive.power_launched_ec": _PowerSignal(
+        mds_path=r"\RF::TOP.ECH.TOTAL.ECHPWRC", treename="RF"
+    ),
+    # Ohmic power from the EFIT power balance, in W.  It follows the configured EFIT
+    # tree, so a run-id EFIT (CAKE) gets its ohmic power from the same reconstruction
+    # as its equilibrium.
+    "summary.global_quantities.power_ohm": _PowerSignal(
+        mds_path=r"\{efit_tree}::TOP.RESULTS.CONFINEMENT.POWER:POH", from_efit=True
+    ),
+    # Core radiated power from the 1-D bolometer inversion, in W.  POWER_CORE is the
+    # part of the inversion inside the separatrix, which is what
+    # power_radiated_inside_lcfs asks for.  (OMAS instead maps this field from
+    # \BOLOM::PRAD_TOT, which is the total including the divertor legs.)
+    "summary.global_quantities.power_radiated_inside_lcfs": _PowerSignal(
+        mds_path=r"\SPECTROSCOPY::TOP.PRAD.BOLOM.BOLFIT01.ONED.POWER_CORE",
+        treename="SPECTROSCOPY",
+    ),
+}
+
+
 class SummaryMapper(IDSMapper):
     """Maps DIII-D COMMENTS/TRANSPORT tree data to the IMAS summary IDS."""
 
     CONFIG_PATH = "summary.yaml"
     DOCS_PATH = "summary.yaml"
 
-    def __init__(self, **kwargs):
-        """Initialize Summary mapper."""
+    def __init__(self, efit_tree: str = "EFIT01", efit_run_id: str = None, **kwargs):
+        """Initialize Summary mapper.
+
+        Args:
+            efit_tree: EFIT tree the ohmic power is taken from (e.g. 'EFIT01', 'EFIT').
+            efit_run_id: Run id appended to the shot number for the 'EFIT' tree, as in
+                EquilibriumMapper.  Only the ohmic power uses it; the other power terms
+                come from trees that are keyed by the plain shot number.
+        """
         super().__init__()
+        self.efit_tree = efit_tree
+        self.efit_run_id = efit_run_id
         self._build_specs()
 
     def _build_specs(self):
@@ -100,6 +171,118 @@ class SummaryMapper(IDSMapper):
             ids_path="summary.description",
             docs_file=self.DOCS_PATH
         )
+
+        for ids_prefix, signal in POWER_SIGNALS.items():
+            self._build_power_specs(ids_prefix, signal)
+
+    def _build_power_specs(self, ids_prefix: str, signal: _PowerSignal):
+        """Register the value/time pair of one power balance term.
+
+        Args:
+            ids_prefix: IDS path without the .value/.time leaf, e.g.
+                'summary.global_quantities.power_ohm'.
+            signal: Which MDSplus node fills it and in what unit.
+        """
+        # Auxiliary node names are the IDS leaf, which is unique across POWER_SIGNALS.
+        name = ids_prefix.rsplit(".", 1)[-1]
+        value_node = f"summary._{name}"
+        time_node = f"summary._{name}_time"
+
+        for node, build in ((value_node, self._power_requirement), (time_node, self._power_time_requirement)):
+            if signal.from_efit:
+                # The EFIT tree is keyed by shot + run id, which resolve_shot cannot
+                # express here: it applies to every requirement of the mapper, and the
+                # other three power terms come from trees keyed by the plain shot.
+                # A DERIVED requirement is built at resolve time and carries its own
+                # shot, so only this one is shifted.
+                self.specs[node] = IDSEntrySpec(
+                    stage=RequirementStage.DERIVED,
+                    derive_requirements=(
+                        lambda shot, raw_data, build=build: [build(signal, shot)]
+                    ),
+                    ids_path=node,
+                    docs_file=self.CONFIG_PATH,
+                )
+            else:
+                # Shot 0 is the resolve-time placeholder for a static requirement.
+                self.specs[node] = IDSEntrySpec(
+                    stage=RequirementStage.DIRECT,
+                    static_requirements=[build(signal, 0)],
+                    ids_path=node,
+                    docs_file=self.CONFIG_PATH,
+                )
+
+        # Both leaves depend on both nodes: the time base is masked with the mask of
+        # the values (see _finite_mask), and the values are only returned once the
+        # time base has confirmed it has the same length.
+        for leaf, compose in (("value", self._compose_power_value), ("time", self._compose_power_time)):
+            self.specs[f"{ids_prefix}.{leaf}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=[value_node, time_node],
+                compose=(lambda shot, raw_data, compose=compose, signal=signal: compose(shot, raw_data, signal)),
+                ids_path=f"{ids_prefix}.{leaf}",
+                docs_file=self.CONFIG_PATH,
+            )
+
+    def _efit_shot(self, shot: int) -> int:
+        """Shot number the configured EFIT tree is keyed by, as EquilibriumMapper resolves it."""
+        if self.efit_run_id:
+            return int(str(shot) + self.efit_run_id)
+        return shot
+
+    def _power_requirement(self, signal: _PowerSignal, shot: int) -> Requirement:
+        """Requirement for the power trace itself."""
+        if signal.from_efit:
+            return Requirement(
+                signal.mds_path.format(efit_tree=self.efit_tree), self._efit_shot(shot), self.efit_tree
+            )
+        return Requirement(signal.mds_path, shot, signal.treename)
+
+    def _power_time_requirement(self, signal: _PowerSignal, shot: int) -> Requirement:
+        """Requirement for the time base of a power trace.
+
+        dim_of() fetches a different physical quantity rather than transforming the
+        signal, so it is allowed in a TDI expression; the ms -> s conversion is not,
+        and happens in _compose_power_time.
+        """
+        requirement = self._power_requirement(signal, shot)
+        return Requirement(f"dim_of({requirement.mds_path}, 0)", requirement.shot, requirement.treename)
+
+    def _finite_mask(self, shot: int, raw_data: dict, signal: _PowerSignal) -> np.ndarray:
+        """Samples that both leaves keep: the finite ones.
+
+        Unlike tau_energy, nothing is dropped for being non-positive.  Zero is the
+        normal value of every heating term before the source turns on, and the
+        bolometer inversion can return a slightly negative core power when its
+        baseline is over-subtracted; discarding those would silently shorten the trace
+        where it is least suspicious.
+
+        Raises:
+            ValueError: If the node and its time base have different lengths, which
+                would otherwise misalign every sample after the first missing one.
+        """
+        values = np.asarray(raw_data[self._power_requirement(signal, shot).as_key()], dtype=float).reshape(-1)
+        times = np.asarray(
+            raw_data[self._power_time_requirement(signal, shot).as_key()], dtype=float
+        ).reshape(-1)
+        if values.shape != times.shape:
+            raise ValueError(
+                f"{signal.mds_path} has {values.size} samples but its time base has {times.size}. "
+                f"The two cannot be paired, so the signal cannot be mapped for shot {shot}."
+            )
+        return np.isfinite(values) & np.isfinite(times)
+
+    def _compose_power_value(self, shot: int, raw_data: dict, signal: _PowerSignal) -> np.ndarray:
+        """Compose a power balance term in W, dropping the samples _finite_mask rejects."""
+        values = np.asarray(raw_data[self._power_requirement(signal, shot).as_key()], dtype=float).reshape(-1)
+        return values[self._finite_mask(shot, raw_data, signal)] * signal.to_watts
+
+    def _compose_power_time(self, shot: int, raw_data: dict, signal: _PowerSignal) -> np.ndarray:
+        """Compose the time base of a power balance term in s (MDSplus stores ms)."""
+        times = np.asarray(
+            raw_data[self._power_time_requirement(signal, shot).as_key()], dtype=float
+        ).reshape(-1)
+        return times[self._finite_mask(shot, raw_data, signal)] / 1e3
 
     def _compose_tau_energy_value(self, shot: int, raw_data: dict) -> np.ndarray:
         """
