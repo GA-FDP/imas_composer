@@ -13,13 +13,8 @@ Public API:
 from typing import Dict, List, Tuple, Any, Optional
 from .core import Requirement
 from .composer import ImasComposer
+from .ids.charge_exchange import DEFAULT_CER_ANALYSIS_TYPE
 
-try:
-    from omas import mdsvalue
-    OMAS_AVAILABLE = True
-except ImportError:
-    OMAS_AVAILABLE = False
-    mdsvalue = None
 
 
 def fetch_requirements(requirements: List[Requirement]) -> Dict[Tuple[str, int, str], Any]:
@@ -47,7 +42,10 @@ def fetch_requirements(requirements: List[Requirement]) -> Dict[Tuple[str, int, 
     if not requirements:
         return {}
 
-    if not OMAS_AVAILABLE:
+    #make lazy import to load only if needed
+    try:
+        from omas import mdsvalue  #slow import
+    except ImportError:
         raise RuntimeError(
             "OMAS is required for fetching requirements but is not installed."
         )
@@ -120,6 +118,7 @@ def simple_load(
     fast_ece: bool = False,
     include_rip: bool = False,
     crop_core_profiles: bool = False,
+    cer_analysis_type: str = DEFAULT_CER_ANALYSIS_TYPE,
     max_iterations: int = 10
 ) -> Dict[str, Any]:
     """
@@ -140,6 +139,9 @@ def simple_load(
         include_rip: Whether to include RIP data for interferometer IDS (default: False)
         crop_core_profiles: Whether to crop core_profiles to inside the separatrix (rho <= 1)
             (default: False, keeps scrape-off layer data)
+        cer_analysis_type: CER analysis flavour the charge_exchange IDS is read from, one of
+            CER_ANALYSIS_TYPES (default: 'CERAUTO', the only one filled for nearly every shot;
+            'CERFIT' exists only where a dedicated fit was run and yields no channels elsewhere)
         max_iterations: Maximum resolve-fetch iterations (default: 10)
 
     Returns:
@@ -160,7 +162,8 @@ def simple_load(
             profiles_run_id=profiles_run_id,
             fast_ece=fast_ece,
             include_rip=include_rip,
-            crop_core_profiles=crop_core_profiles
+            crop_core_profiles=crop_core_profiles,
+            cer_analysis_type=cer_analysis_type
         )
 
     raw_data = {}

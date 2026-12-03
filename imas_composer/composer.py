@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 from .core import Requirement, RequirementStage
 from .ids.ids_factory import IDSFactory
+from .ids.charge_exchange import DEFAULT_CER_ANALYSIS_TYPE
 
 
 
@@ -67,9 +68,14 @@ class ImasComposer:
                  efit_run_id: str = "",
                  profiles_tree: str = "ZIPFIT01",
                  profiles_run_id: str = "",
+                 #NOTE this is a very unsystematics way how to propagate diagnostics loading information!!!!
+
                  fast_ece: bool = False,
                  include_rip: bool = False,
-                 crop_core_profiles: bool = False):
+
+
+                 crop_core_profiles: bool = False,
+                 cer_analysis_type: str = DEFAULT_CER_ANALYSIS_TYPE):
         """
         Initialize ImasComposer.
 
@@ -83,6 +89,8 @@ class ImasComposer:
             include_rip: Whether to include RIP (Radial Interferometer Polarimeter) data for interferometer IDS.
             crop_core_profiles: Whether to crop core_profiles to inside the separatrix (rho <= 1).
                 Defaults to false, keeping scrape-off layer data.
+            cer_analysis_type: CER analysis flavour the charge_exchange IDS is read from, one of
+                CER_ANALYSIS_TYPES. Defaults to CERAUTO, the only one filled for nearly every shot.
         """
         self.efit_tree = efit_tree
         self.efit_run_id = efit_run_id
@@ -91,6 +99,7 @@ class ImasComposer:
         self.fast_ece = fast_ece
         self.include_rip = include_rip
         self.crop_core_profiles = crop_core_profiles
+        self.cer_analysis_type = cer_analysis_type
         self.ids_factory = IDSFactory()
         self._mappers = {}
         for ids_name in self.ids_factory.list_ids():
@@ -101,7 +110,8 @@ class ImasComposer:
                                                              profiles_run_id=self.profiles_run_id,
                                                              fast_ece=self.fast_ece,
                                                              include_rip=self.include_rip,
-                                                             crop_core_profiles=self.crop_core_profiles))
+                                                             crop_core_profiles=self.crop_core_profiles,
+                                                             cer_analysis_type=self.cer_analysis_type))
             
     def _register_mapper(self, ids_name: str, mapper):
         """Register an IDS mapper."""
