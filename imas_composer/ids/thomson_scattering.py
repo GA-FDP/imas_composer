@@ -198,6 +198,25 @@ class ThomsonScatteringMapper(IDSMapper):
         # Measurements
         self._add_measurement_specs('n_e', 'DENSITY')
         self._add_measurement_specs('t_e', 'TEMP')
+
+        # Reduced chi-squared of the spectral fit that gives n_e and t_e, per channel and pulse.
+        # Not in the IMAS data dictionary. DENSITY_E and TEMP_E do not account for an imperfect fit.
+        self.specs["thomson_scattering._reduced_chi_squared"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[
+                Requirement(self._get_system_measurement_path(system, 'REDCHISQ'), 0, 'ELECTRONS')
+                for system in self.SYSTEMS
+            ],
+            ids_path="thomson_scattering._reduced_chi_squared",
+            docs_file=self.DOCS_PATH
+        )
+        self.specs["thomson_scattering.channel.reduced_chi_squared"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=["thomson_scattering._reduced_chi_squared", "thomson_scattering._system_availability"],
+            compose=lambda shot, raw: self._compose_channel_measurement_data(shot, raw, 'chi2', 'REDCHISQ'),
+            ids_path="thomson_scattering.channel.reduced_chi_squared",
+            docs_file=self.DOCS_PATH
+        )
     
     def _add_measurement_specs(self, measurement: str, mds_quantity: str):
         """Add specs for a measurement (time, data, and data_error_upper)"""
