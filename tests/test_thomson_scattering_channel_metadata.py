@@ -134,3 +134,50 @@ def test_inactive_system_is_not_queried():
     assert '.TS.BLESSED.DIVERTOR:LFORDER' not in requested_paths
     assert '.TS.BLESSED.CORE:PTNAME' in requested_paths
     assert '.TS.BLESSED.CORE:LFORDER' in requested_paths
+
+
+def test_masked_points_get_an_infinite_error():
+    """
+    DENSMASK/TEMPMASK = 0 turns the error of that point into inf; the masks are independent,
+    zero errors still become inf, and a shot before the masks existed never requests them.
+    """
+    paths = ['thomson_scattering.channel.n_e.data_error_upper', 'thomson_scattering.channel.t_e.data_error_upper']
+
+    def compose(shot):
+        composer = ImasComposer()
+        mds_data = _synthetic_mds_data(shot)
+        for system, n_channels, n_pulses in (('TANGENTIAL', 3, 2), ('CORE', 4, 3)):
+            base = f'.TS.BLESSED.{system}:'
+            mds_data[(base + 'DENSITY_E', shot, 'ELECTRONS')] = np.full((n_channels, n_pulses), 2.0)
+            mds_data[(base + 'TEMP_E', shot, 'ELECTRONS')] = np.full((n_channels, n_pulses), 3.0)
+            mds_data[(base + 'DENSMASK', shot, 'ELECTRONS')] = np.ones((n_channels, n_pulses), dtype=np.int16)
+            mds_data[(base + 'TEMPMASK', shot, 'ELECTRONS')] = np.ones((n_channels, n_pulses), dtype=np.int16)
+        mds_data[('.TS.BLESSED.DIVERTOR:DENSITY_E', shot, 'ELECTRONS')] = np.array([])
+        mds_data[('.TS.BLESSED.DIVERTOR:TEMP_E', shot, 'ELECTRONS')] = np.array([])
+        # reject one density point of the tangential system and one temperature point of the core
+        mds_data[('.TS.BLESSED.TANGENTIAL:DENSMASK', shot, 'ELECTRONS')][1, 0] = 0
+        mds_data[('.TS.BLESSED.CORE:TEMPMASK', shot, 'ELECTRONS')][3, 2] = 0
+        mds_data[('.TS.BLESSED.CORE:DENSITY_E', shot, 'ELECTRONS')][0, 1] = 0.0
+        raw_data, requested = {}, set()
+        for _ in range(10):
+            status, requirements = composer.resolve(paths, shot, raw_data)
+            if all(status.values()):
+                break
+            for requirement in requirements:
+                requested.add(requirement.as_key()[0])
+                raw_data[requirement.as_key()] = mds_data[requirement.as_key()]
+        else:
+            pytest.fail(f"Could not resolve {paths} for shot {shot}")
+        composed = composer.compose(paths, shot, raw_data)
+        return ak.to_list(composed[paths[0]]), ak.to_list(composed[paths[1]]), requested
+
+    inf = np.inf
+    density_error, temperature_error, requested = compose(SHOT_WITH_PTNAME)
+    assert density_error == [[2.0, 2.0], [inf, 2.0], [2.0, 2.0], [2.0, inf, 2.0]] + [[2.0, 2.0, 2.0]] * 3
+    assert temperature_error == [[3.0, 3.0]] * 3 + [[3.0, 3.0, 3.0]] * 3 + [[3.0, 3.0, inf]]
+    assert '.TS.BLESSED.CORE:DENSMASK' in requested and '.TS.BLESSED.DIVERTOR:DENSMASK' not in requested
+
+    density_error, temperature_error, requested = compose(SHOT_WITHOUT_PTNAME)
+    assert density_error == [[2.0, 2.0]] * 3 + [[2.0, inf, 2.0]] + [[2.0, 2.0, 2.0]] * 3
+    assert temperature_error == [[3.0, 3.0]] * 3 + [[3.0, 3.0, 3.0]] * 4
+    assert not any('MASK' in path for path in requested)

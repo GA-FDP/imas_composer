@@ -23,6 +23,10 @@ class ThomsonScatteringMapper(IDSMapper):
     # Requesting it for an older shot fails the whole load, because simple_load
     # raises on any failed fetch.
     FIRST_SHOT_WITH_PTNAME = 187769
+    # First shot with the per-point validity masks of the Thomson group (DENSMASK, TEMPMASK;
+    # 1 = good, 0 = rejected). Checked against MDSplus: 198458 has no mask, 198459 has.
+    FIRST_SHOT_WITH_MASKS = 198459
+    MASK_NODES = {'DENSITY': 'DENSMASK', 'TEMP': 'TEMPMASK'}
     # Channels at a major radius above this value [m] are flagged as "wide" in
     # channel.description. Same threshold as the subsystem split in ida_lite.
     WIDE_LENS_MIN_R = 2.2
@@ -273,11 +277,21 @@ class ThomsonScatteringMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        # Validity mask of the Thomson group, only requested for active systems of shots that have it
+        self.specs[f"thomson_scattering._{measurement}_mask"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=["thomson_scattering._system_availability"],
+            derive_requirements=lambda shot, raw, q=mds_quantity: self._derive_mask_requirements(shot, raw, q),
+            ids_path=f"thomson_scattering._{measurement}_mask",
+            docs_file=self.DOCS_PATH
+        )
+
         # Synthesized error
         self.specs[f"thomson_scattering.channel.{measurement}.data_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=[
                 f"thomson_scattering._{measurement}_error",
+                f"thomson_scattering._{measurement}_mask",
                 "thomson_scattering._system_availability"
             ],
             compose=lambda shot, raw, m=measurement, q=mds_quantity:
@@ -332,6 +346,12 @@ class ThomsonScatteringMapper(IDSMapper):
         if shot < self.FIRST_SHOT_WITH_PTNAME:
             return []
         return self._derive_active_system_requirements(shot, raw_data, 'PTNAME')
+
+    def _derive_mask_requirements(self, shot: int, raw_data: dict, quantity: str) -> List[Requirement]:
+        """Request DENSMASK or TEMPMASK for active systems; older shots do not have the nodes."""
+        if shot < self.FIRST_SHOT_WITH_MASKS:
+            return []
+        return self._derive_active_system_requirements(shot, raw_data, self.MASK_NODES[quantity])
 
     # Synthesis functions
 
@@ -620,7 +640,8 @@ class ThomsonScatteringMapper(IDSMapper):
         """
         Synthesize measurement upper uncertainties across all active systems.
 
-        Implements thomson_scattering.channel.{n_e|t_e}.data_error_upper
+        Implements thomson_scattering.channel.{n_e|t_e}.data_error_upper. A zero error, and from
+        FIRST_SHOT_WITH_MASKS on a point with DENSMASK/TEMPMASK = 0, becomes an infinite error.
 
         Args:
             shot: Shot number
@@ -646,6 +667,18 @@ class ThomsonScatteringMapper(IDSMapper):
             system_error = raw_data[error_key]
             # Convert zero error into infinite error
             system_error[system_error ==0] = np.inf
+            # Points the Thomson group rejected (mask 0) carry no information either
+            mask_key = Requirement(
+                self._get_system_measurement_path(system, self.MASK_NODES[quantity]), shot, 'ELECTRONS'
+            ).as_key()
+            if mask_key in raw_data:
+                mask = np.asarray(raw_data[mask_key])
+                if mask.shape != system_error.shape:
+                    raise ValueError(
+                        f'{self.MASK_NODES[quantity]} of {system} has shape {mask.shape}, '
+                        f'{quantity}_E has {system_error.shape}; the mask cannot be applied.'
+                    )
+                system_error[mask == 0] = np.inf
             # Append each channel (skip if empty)
             if system_error.ndim == 1:
                 # Single channel system
