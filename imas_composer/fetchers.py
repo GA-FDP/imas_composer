@@ -8,11 +8,15 @@ dependency on any specific data backend (MDSplus, ptdata, etc.).
 Public API:
     fetch_requirements: Fetch a list of Requirement objects via toksearch
     simple_load: Convenience wrapper that runs the full resolve-fetch-compose loop
+    save_mapped_data: Write mapped IDS data, as returned by simple_load, to a file
+    load_mapped_data: Read mapped IDS data written by save_mapped_data, like simple_load
 """
 
 import re
-from typing import Dict, List, Tuple, Any, Optional
+from pathlib import Path
+from typing import Dict, List, Tuple, Any, Optional, Union
 
+import awkward as ak
 import numpy as np
 
 from .core import Requirement, NoData
@@ -199,3 +203,100 @@ def simple_load(
         )
 
     return composer.compose(ids_paths, shot, raw_data)
+
+
+def _mapped_value_to_arrays(ids_path: str, value: Any) -> Dict[str, np.ndarray]:
+    """Turn one mapped value into the npz arrays stored under '<ids_path>/'."""
+    if isinstance(value, NoData):
+        return {f"{ids_path}/kind": np.array("nodata"), f"{ids_path}/message": np.array(str(value))}
+    if isinstance(value, ak.Array):
+        form, length, buffers = ak.to_buffers(ak.to_packed(value))
+        arrays = {
+            f"{ids_path}/kind": np.array("awkward"),
+            f"{ids_path}/form": np.array(form.to_json()),
+            f"{ids_path}/length": np.array(length),
+        }
+        arrays.update({f"{ids_path}/buffers/{key}": buffer for key, buffer in buffers.items()})
+        return arrays
+    if isinstance(value, np.ndarray):
+        kind = "array"
+    elif isinstance(value, np.generic):
+        kind = "numpy_scalar"
+    elif isinstance(value, (bool, int, float, str)):
+        kind = "python_scalar"
+    else:
+        raise TypeError(f"{ids_path}: cannot save a value of type {type(value).__name__}")
+    data = np.asarray(value)
+    if data.dtype.hasobject:
+        raise TypeError(f"{ids_path}: cannot save an array of dtype object without pickle")
+    return {f"{ids_path}/kind": np.array(kind), f"{ids_path}/data": data}
+
+
+def _mapped_value_from_npz(npz: np.lib.npyio.NpzFile, ids_path: str) -> Any:
+    """Rebuild the mapped value _mapped_value_to_arrays stored under '<ids_path>/'."""
+    kind = npz[f"{ids_path}/kind"].item()
+    if kind == "nodata":
+        return NoData(npz[f"{ids_path}/message"].item())
+    if kind == "awkward":
+        prefix = f"{ids_path}/buffers/"
+        buffers = {name[len(prefix):]: npz[name] for name in npz.files if name.startswith(prefix)}
+        return ak.from_buffers(npz[f"{ids_path}/form"].item(), int(npz[f"{ids_path}/length"]), buffers)
+    data = npz[f"{ids_path}/data"]
+    if kind == "numpy_scalar":
+        return data[()]
+    if kind == "python_scalar":
+        return data.item()
+    return data
+
+
+def save_mapped_data(data: Dict[str, Any], shot: int, path: Union[str, Path]) -> None:
+    """
+    Write mapped IDS data to an .npz file, as it is: no conversion to IDS structures.
+
+    Awkward arrays are stored in awkward's buffer format (JSON form, length and flat
+    buffers), so the file holds only plain numpy arrays and loads without pickle.
+
+    Args:
+        data: Dict mapping each ids_path -> IDS data or NoData, as returned by simple_load
+        shot: Shot number of the data
+        path: File to write, used as given (no .npz is appended)
+
+    Raises:
+        TypeError: If a value is not an awkward array, a numpy array or scalar, a Python
+            bool, int, float or str, or NoData, or is a numpy array of dtype object.
+    """
+    arrays = {"shot": np.array(shot)}
+    for ids_path, value in data.items():
+        arrays.update(_mapped_value_to_arrays(ids_path, value))
+    with open(path, "wb") as f:
+        np.savez(f, **arrays)
+
+
+def load_mapped_data(ids_paths: List[str], shot: int, path: Union[str, Path]) -> Dict[str, Any]:
+    """
+    Read mapped IDS data written by save_mapped_data, in place of fetching it with simple_load.
+
+    Args:
+        ids_paths: List of full IDS paths to load (e.g., ['ece.channel.t_e.data'])
+        shot: Shot number; must be the shot the file was saved with
+        path: File written by save_mapped_data
+
+    Returns:
+        Dict mapping each ids_path -> IDS data, or NoData if the data was not available
+
+    Raises:
+        ValueError: If the file holds data of another shot.
+        KeyError: If the file holds no data for some of ids_paths.
+
+    Example:
+        >>> save_mapped_data(simple_load(['equilibrium.time'], 200000), 200000, 'eq_200000.npz')
+        >>> result = load_mapped_data(['equilibrium.time'], 200000, 'eq_200000.npz')
+    """
+    with np.load(path, allow_pickle=False) as npz:
+        saved_shot = int(npz["shot"])
+        if saved_shot != shot:
+            raise ValueError(f"{path} holds data of shot {saved_shot}, not {shot}")
+        missing = [ids_path for ids_path in ids_paths if f"{ids_path}/kind" not in npz.files]
+        if missing:
+            raise KeyError(f"{path} holds no data for {missing}")
+        return {ids_path: _mapped_value_from_npz(npz, ids_path) for ids_path in ids_paths}

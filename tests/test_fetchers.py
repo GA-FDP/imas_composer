@@ -1,19 +1,21 @@
 """
-Tests for fetch_requirements, which fetches through toksearch.
+Tests for fetch_requirements, which fetches through toksearch, and for
+save_mapped_data and load_mapped_data, which store mapped IDS data in a file.
 
-The dedup and pass-through tests monkeypatch fetch_many_from_req and run
-anywhere.  The remaining tests fetch real data and are skipped when toksearch
-is not installed.
+The dedup, pass-through and save/load tests monkeypatch fetch_many_from_req or
+use made-up data and run anywhere.  The remaining tests fetch real data and are
+skipped when toksearch is not installed.
 """
 
 import importlib.util
 
+import awkward as ak
 import pytest
 import numpy as np
 
 from MDSplus.connection import MdsIpException
 
-from imas_composer import ImasComposer, NoData, simple_load
+from imas_composer import ImasComposer, NoData, simple_load, save_mapped_data, load_mapped_data
 from imas_composer.core import Requirement
 from imas_composer.fetchers import fetch_requirements, fetch_many_from_req
 
@@ -86,6 +88,104 @@ def test_failure_is_stored_in_band(monkeypatch, error, expected_type):
 def test_empty_requirements_returns_empty():
     """An empty requirement list short-circuits before the availability check."""
     assert fetch_requirements([]) == {}
+
+
+TF_PATHS = ['tf.b_field_tor_vacuum_r.data', 'tf.b_field_tor_vacuum_r.time']
+
+
+MAPPED_DATA = {
+    'ece.channel.t_e.data': ak.Array([[1.0, 2.0, 3.0], [4.0]]),
+    'ece.channel.name': ak.Array([["ECE01"], ["ECE02", "ECE03"]]),
+    'charge_exchange.channel.ion.t_i.data': ak.Array([[1.0, None], None, [2.0]]),
+    'equilibrium.time_slice.profiles_2d.psi': ak.Array([[[[1.0, 2.0]], []], [[[3.0]]]]),
+    'equilibrium.time': np.linspace(0.1, 5.0, 4),
+    'ec_launchers.beam.name': np.array(["LEIA", "LUKE"]),
+    'equilibrium.vacuum_toroidal_field.r0': 1.6955,
+    'ece.channel.identifier': 40,
+    'summary.ids_properties.comment': "Shot comment",
+    'equilibrium.vacuum_toroidal_field.b0': np.float64(-2.0),
+    'ec_launchers.beam.mode': np.int16(-1),
+    'mse.channel.polarisation_angle.data': NoData("%TREE-E-FOPENR"),
+}
+
+
+@pytest.fixture
+def mapped_file(tmp_path):
+    """File holding MAPPED_DATA, saved for REFERENCE_SHOT, at a path save_mapped_data must not extend."""
+    path = tmp_path / "mapped"
+    save_mapped_data(MAPPED_DATA, REFERENCE_SHOT, path)
+    return path
+
+
+def assert_mapped_value_equal(actual, expected):
+    """Compare one mapped value, type included; NoData compares by its message."""
+    assert type(actual) is type(expected)
+    if isinstance(expected, NoData):
+        assert str(actual) == str(expected)
+    elif isinstance(expected, ak.Array):
+        assert actual.type == expected.type
+        assert ak.to_list(actual) == ak.to_list(expected)
+    else:
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("ids_path", list(MAPPED_DATA))
+def test_load_mapped_data_returns_saved_value(mapped_file, ids_path):
+    """load_mapped_data returns each value as saved, type included."""
+    result = load_mapped_data([ids_path], REFERENCE_SHOT, mapped_file)
+
+    assert list(result) == [ids_path]
+    assert_mapped_value_equal(result[ids_path], MAPPED_DATA[ids_path])
+
+
+def test_mapped_file_holds_no_pickle(mapped_file):
+    """Every array in the file loads without pickle, so the file can be read anywhere."""
+    with np.load(mapped_file, allow_pickle=False) as npz:
+        for name in npz.files:
+            assert not npz[name].dtype.hasobject, name
+
+
+@pytest.mark.parametrize("value", [
+    np.array([1.0, "a"], dtype=object),
+    [1.0, 2.0],
+    None,
+])
+def test_save_mapped_data_unsupported_value_raises(tmp_path, value):
+    """Values the format cannot store without pickle are refused, naming the path."""
+    with pytest.raises(TypeError, match="equilibrium.time"):
+        save_mapped_data({'equilibrium.time': value}, REFERENCE_SHOT, tmp_path / "mapped.npz")
+
+
+def test_load_mapped_data_returns_requested_paths_only(mapped_file):
+    """Only the requested paths are returned, in the requested order."""
+    ids_paths = ['equilibrium.time', 'ece.channel.t_e.data']
+
+    assert list(load_mapped_data(ids_paths, REFERENCE_SHOT, mapped_file)) == ids_paths
+
+
+def test_load_mapped_data_other_shot_raises(mapped_file):
+    """A file saved for another shot is refused."""
+    with pytest.raises(ValueError, match=str(REFERENCE_SHOT)):
+        load_mapped_data(['equilibrium.time'], REFERENCE_SHOT + 1, mapped_file)
+
+
+def test_load_mapped_data_missing_path_raises(mapped_file):
+    """A path the file holds no data for raises and names the path."""
+    with pytest.raises(KeyError, match="equilibrium.time_slice.global_quantities.ip"):
+        load_mapped_data(['equilibrium.time', 'equilibrium.time_slice.global_quantities.ip'],
+                         REFERENCE_SHOT, mapped_file)
+
+
+def test_simple_load_output_round_trip(tmp_path, recorded_fetch):
+    """What simple_load composes loads back unchanged."""
+    fetched = simple_load(TF_PATHS, REFERENCE_SHOT)
+    path = tmp_path / "tf.npz"
+
+    save_mapped_data(fetched, REFERENCE_SHOT, path)
+    result = load_mapped_data(TF_PATHS, REFERENCE_SHOT, path)
+
+    for ids_path in TF_PATHS:
+        assert_mapped_value_equal(result[ids_path], fetched[ids_path])
 
 
 @pytest.mark.integration
@@ -188,7 +288,7 @@ class TestAgainstRealData:
 
     def test_simple_load_end_to_end(self):
         """simple_load resolves, fetches and composes through the toksearch backend."""
-        paths = ['tf.b_field_tor_vacuum_r.data', 'tf.b_field_tor_vacuum_r.time']
+        paths = TF_PATHS
 
         result = simple_load(paths, REFERENCE_SHOT)
 
@@ -199,3 +299,16 @@ class TestAgainstRealData:
         assert time.size == data.size
         # time is converted to seconds during compose
         assert time[-1] < 100.0
+
+    @pytest.mark.parametrize("ids_name", ["tf", "ec_launchers"])
+    def test_mapped_data_round_trip(self, tmp_path, ids_name):
+        """Every field simple_load composes for an IDS loads back unchanged, type included."""
+        ids_paths = ImasComposer().get_supported_fields(ids_name)
+        mapped = simple_load(ids_paths, 203321)
+        path = tmp_path / f"{ids_name}.npz"
+
+        save_mapped_data(mapped, 203321, path)
+        result = load_mapped_data(ids_paths, 203321, path)
+
+        for ids_path in ids_paths:
+            assert_mapped_value_equal(result[ids_path], mapped[ids_path])
