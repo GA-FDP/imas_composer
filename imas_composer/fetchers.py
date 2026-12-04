@@ -35,6 +35,12 @@ except ImportError:
 # getMany reports a missing bare node as INVTREE instead of NNF.
 _NO_DATA_PATTERN = re.compile(r"%TREE-[A-Z]-(FOPENR|NODATA|NNF|INVTREE)\b")
 
+# ImasComposer options that change the mapped data, stored with it by save_mapped_data
+COMPOSER_OPTIONS = (
+    "efit_tree", "efit_run_id", "profiles_tree", "profiles_run_id",
+    "fast_ece", "include_rip", "crop_core_profiles",
+)
+
 
 def _as_no_data(exc: Exception) -> Exception:
     """Convert an MDSplus "no data" error into NoData, pass other errors through."""
@@ -249,30 +255,47 @@ def _mapped_value_from_npz(npz: np.lib.npyio.NpzFile, ids_path: str) -> Any:
     return data
 
 
-def save_mapped_data(data: Dict[str, Any], shot: int, path: Union[str, Path]) -> None:
+def save_mapped_data(
+    data: Dict[str, Any],
+    shot: int,
+    path: Union[str, Path],
+    composer: Optional[ImasComposer] = None,
+) -> None:
     """
     Write mapped IDS data to an .npz file, as it is: no conversion to IDS structures.
 
     Awkward arrays are stored in awkward's buffer format (JSON form, length and flat
     buffers), so the file holds only plain numpy arrays and loads without pickle.
+    The shot and the COMPOSER_OPTIONS of the composer are stored with the data.
 
     Args:
         data: Dict mapping each ids_path -> IDS data or NoData, as returned by simple_load
         shot: Shot number of the data
         path: File to write, used as given (no .npz is appended)
+        composer: ImasComposer the data was composed with. If None, the default
+            ImasComposer(), as in simple_load.
 
     Raises:
         TypeError: If a value is not an awkward array, a numpy array or scalar, a Python
             bool, int, float or str, or NoData, or is a numpy array of dtype object.
     """
+    if composer is None:
+        composer = ImasComposer()
     arrays = {"shot": np.array(shot)}
+    for option in COMPOSER_OPTIONS:
+        arrays[f"composer/{option}"] = np.array(getattr(composer, option))
     for ids_path, value in data.items():
         arrays.update(_mapped_value_to_arrays(ids_path, value))
     with open(path, "wb") as f:
         np.savez(f, **arrays)
 
 
-def load_mapped_data(ids_paths: List[str], shot: int, path: Union[str, Path]) -> Dict[str, Any]:
+def load_mapped_data(
+    ids_paths: List[str],
+    shot: int,
+    path: Union[str, Path],
+    composer: Optional[ImasComposer] = None,
+) -> Dict[str, Any]:
     """
     Read mapped IDS data written by save_mapped_data, in place of fetching it with simple_load.
 
@@ -280,22 +303,39 @@ def load_mapped_data(ids_paths: List[str], shot: int, path: Union[str, Path]) ->
         ids_paths: List of full IDS paths to load (e.g., ['ece.channel.t_e.data'])
         shot: Shot number; must be the shot the file was saved with
         path: File written by save_mapped_data
+        composer: ImasComposer whose COMPOSER_OPTIONS the file must have been saved with.
+            If None, the default ImasComposer(), as in simple_load.
 
     Returns:
         Dict mapping each ids_path -> IDS data, or NoData if the data was not available
 
     Raises:
-        ValueError: If the file holds data of another shot.
+        ValueError: If the file holds data of another shot, or composed with other options.
         KeyError: If the file holds no data for some of ids_paths.
 
     Example:
         >>> save_mapped_data(simple_load(['equilibrium.time'], 200000), 200000, 'eq_200000.npz')
         >>> result = load_mapped_data(['equilibrium.time'], 200000, 'eq_200000.npz')
+
+        Data composed with other options needs a composer with the same options:
+        >>> composer = ImasComposer(efit_tree='EFIT02')
+        >>> save_mapped_data(simple_load(['equilibrium.time'], 200000, composer=composer),
+        ...                  200000, 'eq02_200000.npz', composer=composer)
+        >>> result = load_mapped_data(['equilibrium.time'], 200000, 'eq02_200000.npz', composer=composer)
     """
+    if composer is None:
+        composer = ImasComposer()
     with np.load(path, allow_pickle=False) as npz:
         saved_shot = int(npz["shot"])
         if saved_shot != shot:
             raise ValueError(f"{path} holds data of shot {saved_shot}, not {shot}")
+        mismatched = {
+            option: (npz[f"composer/{option}"].item(), getattr(composer, option))
+            for option in COMPOSER_OPTIONS
+            if npz[f"composer/{option}"].item() != getattr(composer, option)
+        }
+        if mismatched:
+            raise ValueError(f"{path} was composed with other options, (saved, requested): {mismatched}")
         missing = [ids_path for ids_path in ids_paths if f"{ids_path}/kind" not in npz.files]
         if missing:
             raise KeyError(f"{path} holds no data for {missing}")

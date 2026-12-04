@@ -8,6 +8,7 @@ skipped when toksearch is not installed.
 """
 
 import importlib.util
+import inspect
 
 import awkward as ak
 import pytest
@@ -17,7 +18,7 @@ from MDSplus.connection import MdsIpException
 
 from imas_composer import ImasComposer, NoData, simple_load, save_mapped_data, load_mapped_data
 from imas_composer.core import Requirement
-from imas_composer.fetchers import fetch_requirements, fetch_many_from_req
+from imas_composer.fetchers import COMPOSER_OPTIONS, fetch_requirements, fetch_many_from_req
 
 from tests.conftest import REFERENCE_SHOT
 
@@ -167,6 +168,49 @@ def test_load_mapped_data_other_shot_raises(mapped_file):
     """A file saved for another shot is refused."""
     with pytest.raises(ValueError, match=str(REFERENCE_SHOT)):
         load_mapped_data(['equilibrium.time'], REFERENCE_SHOT + 1, mapped_file)
+
+
+# Per option, ImasComposer arguments that set it to a non-default value; a run id needs its tree
+OTHER_OPTIONS = {
+    'efit_tree': {'efit_tree': "EFIT02"},
+    'efit_run_id': {'efit_tree': "EFIT", 'efit_run_id': "01"},
+    'profiles_tree': {'profiles_tree': "OMFIT_PROFS"},
+    'profiles_run_id': {'profiles_tree': "OMFIT_PROFS", 'profiles_run_id': "01"},
+    'fast_ece': {'fast_ece': True},
+    'include_rip': {'include_rip': True},
+    'crop_core_profiles': {'crop_core_profiles': True},
+}
+
+
+def test_composer_options_cover_imas_composer_arguments():
+    """Every ImasComposer argument is stored with the data, so none can be mismatched unseen."""
+    arguments = list(inspect.signature(ImasComposer.__init__).parameters)[1:]
+
+    assert list(COMPOSER_OPTIONS) == arguments
+    assert set(OTHER_OPTIONS) == set(arguments)
+
+
+@pytest.mark.parametrize("option, arguments", OTHER_OPTIONS.items())
+def test_load_mapped_data_other_options_raises(mapped_file, option, arguments):
+    """A file saved with the default composer is refused for a composer with another option."""
+    with pytest.raises(ValueError, match=option):
+        load_mapped_data(['equilibrium.time'], REFERENCE_SHOT, mapped_file,
+                         composer=ImasComposer(**arguments))
+
+
+@pytest.mark.parametrize("option, arguments", OTHER_OPTIONS.items())
+def test_load_mapped_data_same_options(tmp_path, option, arguments):
+    """A file saved with a non-default composer loads for a composer with the same options,
+    and is refused for the default one."""
+    path = tmp_path / "mapped.npz"
+    save_mapped_data(MAPPED_DATA, REFERENCE_SHOT, path, composer=ImasComposer(**arguments))
+
+    result = load_mapped_data(['equilibrium.time'], REFERENCE_SHOT, path,
+                              composer=ImasComposer(**arguments))
+
+    np.testing.assert_array_equal(result['equilibrium.time'], MAPPED_DATA['equilibrium.time'])
+    with pytest.raises(ValueError, match=option):
+        load_mapped_data(['equilibrium.time'], REFERENCE_SHOT, path)
 
 
 def test_load_mapped_data_missing_path_raises(mapped_file):

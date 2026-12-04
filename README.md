@@ -48,7 +48,10 @@ save_mapped_data(simple_load(ids_paths, shot), shot, 'mapped_200000.npz')
 results = load_mapped_data(ids_paths, shot, 'mapped_200000.npz')
 ```
 
-Loading a file saved for another shot raises a `ValueError`, a path the file holds no data for a `KeyError`.
+The file also stores the options of the `ImasComposer` the data was composed with (`efit_tree`, run ids,
+`profiles_tree`, ...). Pass the same composer to `save_mapped_data` and `load_mapped_data` as to `simple_load`;
+without one, both use the default `ImasComposer()`, as `simple_load` does. Loading a file saved for another shot or
+with other options raises a `ValueError`, a path the file holds no data for a `KeyError`.
 
 ## Data access
 
