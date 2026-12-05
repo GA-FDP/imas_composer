@@ -34,7 +34,8 @@ from tests.conftest import efit_fpol
 
 KNOT_TOLERANCE = 1e-6  # psi_n, recovered from float32 profiles
 COEFFICIENT_TOLERANCE = 1e-6  # relative
-# the IMAS (COCOS 11) factors of the g-file sums, +-1 / (2 pi) for p' and +-mu0 / (2 pi) for FF'
+# the IMAS (COCOS 11) factors of the sums in EFIT's internal COCOS 3 or 7, -1 / (2 pi) for p' and -mu0 / (2 pi)
+# for FF'
 IMAS_FACTORS = {"pprime": -1 / (2 * np.pi), "ffprime": -mu_0 / (2 * np.pi)}
 SHOT = 200000
 CODE_PARAMETERS = "equilibrium.code.parameters"
@@ -366,6 +367,25 @@ def test_knot_windows_follow_appdf(appdf, fractions):
     np.testing.assert_allclose(upper, knots[1:-1] + fractions * np.diff(knots)[1:], rtol=0, atol=1e-15)
 
 
+@pytest.mark.parametrize("kautoknt", [1, 2])
+def test_knots_of_autoknot_and_knot_opt_raise(kautoknt):
+    """autoknot and knot_opt recentre the knot windows on every pass (auto_knot.F90), their knots are not recovered."""
+    with pytest.raises(ValueError, match=f"kautoknt = {kautoknt}"):
+        basis_settings({"kppfnc": 6, "kppknt": 7, "ppknt": WINDOW_KNOTS, "kautoknt": kautoknt})
+
+
+@pytest.mark.parametrize("kautoknt", [0, 4, -1])
+def test_knots_without_rand_knot_have_no_windows(kautoknt):
+    """EFIT searches knots only for kautoknt = 1, 2, 3 (efit.F90), other values keep them."""
+    assert basis_settings({"kppfnc": 6, "kppknt": 7, "ppknt": WINDOW_KNOTS, "kautoknt": kautoknt})["pprime"][
+        "knot_windows"] is None
+
+
+@pytest.mark.parametrize("kautoknt", [1, 2])
+def test_kautoknt_does_not_concern_polynomials(kautoknt):
+    assert basis_settings({"kautoknt": kautoknt})["pprime"]["kind"] == "polynomial"
+
+
 @pytest.mark.parametrize("kind", [1, 2, 3, 4, 5, 7, 8])
 def test_other_kinds_raise(kind):
     with pytest.raises(ValueError, match="only EFIT's polynomials"):
@@ -507,21 +527,27 @@ def test_parse_rejects_time_slices_it_does_not_have(code_parameters):
 # snap files of polynomials of 2 coefficients with finite boundary values, without and with fitdelz
 SNAP = " &efitin\n  kppcur=2  kffcur=2\n  pcurbd=0. fcurbd=0.\n /\n"
 FITDELZ_SNAP = " &efitin\n  kppcur=2  kffcur=2\n  pcurbd=0. fcurbd=0.\n  fitdelz=.true.\n /\n"
+# the lines of a k-file with the basis of SNAP
+KFILE = [" &IN1", "  KPPCUR=2 KFFCUR=2", "  PCURBD=0. FCURBD=0.", " /", " &INWANT", "  NITERA=8", " /"]
 NODE_NOT_FOUND = NoData("%TREE-W-NNF, Node Not Found")
 
 
-def standard_tree_raw_data(
+def two_slice_raw_data(
     composer: ImasComposer,
     snap,
     pprime_error: tuple = (0.0, 0.0),
     plasma: tuple = (1.0e6, 1.0e6),
+    cpasma: tuple = (1.0e6, 1.0e6),
+    bcentr: float = -2.0,
+    keqdsks=NODE_NOT_FOUND,
+    ktime=NODE_NOT_FOUND,
     no_data: tuple = (),
 ) -> dict:
-    """raw_data of equilibrium.code.parameters of a standard EFIT tree with two slices: polynomials of 2 coefficients
-    with finite boundary values (pcurbd = fcurbd = 0), the g-file profiles their float32 sums times EFIT's output sign
+    """raw_data of equilibrium.code.parameters of an EFIT run with two slices: polynomials of 2 coefficients with
+    finite boundary values (pcurbd = fcurbd = 0), the g-file profiles their float32 sums times EFIT's output sign
     (write_g.f90: -1 where the measured Ip `plasma` of the slice is > 0) and 1 + pprime_error of the slice for p'.
-    CPASMA is positive whatever `plasma` is. `snap` is the snap file namelist or a NoData, the nodes `no_data` (e.g.
-    "XRSP") are NODE_NOT_FOUND."""
+    `snap` is the snap file namelist, `keqdsks` and `ktime` the k-files and their times, each a NoData where the run
+    has none; the nodes `no_data` (e.g. "XRSP") are NODE_NOT_FOUND."""
     status, requirements = composer.resolve([CODE_PARAMETERS, DPRESSURE_DPSI, F_DF_DPSI], SHOT, {})
     psin = np.linspace(0, 1, 65)
     xrsp = np.full((2, 8), 9.97e36, dtype=np.float32)
@@ -534,13 +560,14 @@ def standard_tree_raw_data(
         "GTIME": np.array([1000.0, 2000.0]),
         "MTIME": np.array([1000.0, 2000.0]),
         "XRSP": xrsp,
-        "PLASMA": np.array(plasma),
         "NAMELIST": snap,
+        "KEQDSKS": keqdsks,
+        "KTIME": ktime,
         "PSIN": psin.astype(np.float32),
         "PPRIME": (sign_out * pprime * (1 + np.array(pprime_error)[:, np.newaxis])).astype(np.float32),
         "FFPRIM": (sign_out * ffprim).astype(np.float32),
-        "BCENTR": np.array([-2.0, -2.0]),
-        "CPASMA": np.array([1.0e6, 1.0e6]),
+        "BCENTR": np.full(2, bcentr),
+        "CPASMA": np.array(cpasma),
     }
     values.update({name: NODE_NOT_FOUND for name in no_data})
     # the last name of the MDSplus path, e.g. GTIME of \EFIT01::TOP.RESULTS.GEQDSK.GTIME
@@ -551,29 +578,58 @@ def basis_slices(xml: str) -> list:
     return ET.fromstring(xml).find("basis").findall("time_slice")
 
 
-@pytest.mark.parametrize("efit_tree, efit_run_id, namelist", [
-    pytest.param("EFIT01", "", "NAMELIST", id="standard_tree_snap_file"),
-    pytest.param("EFIT", "01", "KEQDSKS", id="run_id_tree_k_files"),
-])
-def test_only_the_namelist_of_the_tree_is_required(efit_tree, efit_run_id, namelist):
-    """A standard tree requires its snap file and no k-files, a run-id run its k-files and no snap file."""
+TREES = [
+    pytest.param("EFIT01", "", id="standard_tree"),
+    pytest.param("EFIT", "01", id="run_id_tree"),
+]
+
+
+@pytest.mark.parametrize("efit_tree, efit_run_id", TREES)
+def test_k_files_and_snap_file_are_required(efit_tree, efit_run_id):
+    """Every tree requires its k-files and its snap file, whichever of them the run stores."""
     composer = ImasComposer(efit_tree=efit_tree, efit_run_id=efit_run_id)
     _, requirements = composer.resolve([CODE_PARAMETERS], SHOT, {})
     paths = [req.mds_path for req in requirements]
-    other = {"NAMELIST": "KEQDSKS", "KEQDSKS": "TOP:NAMELIST"}[namelist]
-    assert any(path.endswith(namelist) for path in paths)
-    assert not any(other in path for path in paths)
+    for namelist in ("NAMELISTS:KEQDSKS", "NAMELISTS:KEQDSKS:KTIME", "TOP:NAMELIST"):
+        assert any(path.endswith(namelist) for path in paths), namelist
 
 
-@pytest.mark.parametrize("plasma", [
-    pytest.param((1.0e6, 1.0e6), id="positive_ip"),
-    pytest.param((-1.0e6, -1.0e6), id="negative_ip"),
-    pytest.param((1.0e6, 0.0), id="measured_ip_zero"),
+@pytest.mark.parametrize("efit_tree, efit_run_id", TREES)
+@pytest.mark.parametrize("keqdsks, ktime, snap, sources", [
+    pytest.param([KFILE, KFILE], [1000.0, 2000.0], SNAP, ["kfile", "kfile"], id="k_files"),
+    pytest.param([KFILE], [1000.0], SNAP, ["kfile", "snap"], id="k_file_of_one_slice"),
+    pytest.param([KFILE], [1000.0], NODE_NOT_FOUND, ["kfile", "defaults"], id="k_file_of_one_slice_no_snap_file"),
+    pytest.param(NODE_NOT_FOUND, NODE_NOT_FOUND, SNAP, ["snap", "snap"], id="snap_file"),
+    pytest.param(NODE_NOT_FOUND, NODE_NOT_FOUND, NODE_NOT_FOUND, ["defaults", "defaults"], id="neither"),
 ])
-def test_basis_from_the_snap_file(plasma):
-    """The basis follows the sign of the stored profiles slice by slice, set by the measured Ip, not CPASMA."""
+def test_k_file_then_snap_file_then_defaults(efit_tree, efit_run_id, keqdsks, ktime, snap, sources):
+    """In every tree a slice takes its settings from its k-file, else from the snap file of the run, else from EFIT's
+    defaults, which miss these profiles."""
+    composer = ImasComposer(efit_tree=efit_tree, efit_run_id=efit_run_id)
+    if not isinstance(keqdsks, NoData):
+        keqdsks, ktime = np.array(keqdsks), np.array(ktime)
+    raw_data = two_slice_raw_data(composer, snap, keqdsks=keqdsks, ktime=ktime)
+    xml = composer.compose([CODE_PARAMETERS], SHOT, raw_data)[CODE_PARAMETERS]
+    slices = basis_slices(xml)
+    assert [element.get("source") for element in slices] == sources
+    for element, source in zip(slices, sources):
+        if source == "defaults":
+            assert "misses the stored pprime" in element.get("error")
+        else:
+            assert [child.tag for child in element] == ["pprime", "ffprime"], element.get("error")
+
+
+@pytest.mark.parametrize("ip, bcentr", [
+    pytest.param(1.0e6, -2.0, id="positive_ip_negative_bt"),
+    pytest.param(-1.0e6, -2.0, id="negative_ip_negative_bt"),
+    pytest.param(1.0e6, 2.0, id="positive_ip_positive_bt"),
+    pytest.param(-1.0e6, 2.0, id="negative_ip_positive_bt"),
+])
+def test_basis_from_the_snap_file(ip, bcentr):
+    """The basis, transformed from EFIT's internal COCOS 3 or 7, gives the stored profiles whatever the signs of Ip
+    and Bt."""
     composer = ImasComposer()
-    raw_data = standard_tree_raw_data(composer, SNAP, plasma=plasma)
+    raw_data = two_slice_raw_data(composer, SNAP, plasma=(ip, ip), cpasma=(ip, ip), bcentr=bcentr)
     results = composer.compose([CODE_PARAMETERS, DPRESSURE_DPSI, F_DF_DPSI], SHOT, raw_data)
     xml = results[CODE_PARAMETERS]
     assert [element.get("source") for element in basis_slices(xml)] == ["snap", "snap"]
@@ -584,10 +640,24 @@ def test_basis_from_the_snap_file(plasma):
             np.testing.assert_allclose(values, stored, rtol=0, atol=RECOVERY_TOLERANCE * np.abs(stored).max())
 
 
+def test_slice_of_the_other_output_sign_keeps_the_error():
+    """Where the measured Ip is 0 while CPASMA is positive, EFIT writes the g-file of the slice without flipping its
+    sign (sign_out = 1), but its stored profiles take the COCOS of the run: they have the other sign than the basis,
+    and the slice has an error."""
+    composer = ImasComposer()
+    raw_data = two_slice_raw_data(composer, SNAP, plasma=(1.0e6, 0.0))
+    xml = composer.compose([CODE_PARAMETERS], SHOT, raw_data)[CODE_PARAMETERS]
+    first, second = basis_slices(xml)
+    assert [child.tag for child in first] == ["pprime", "ffprime"], first.get("error")
+    assert len(second) == 0
+    assert "misses the stored pprime (polynomial) by" in second.get("error")
+    assert "and ffprime (polynomial) by" in second.get("error")
+
+
 def test_slice_whose_basis_misses_keeps_the_error():
     """A slice whose basis misses its stored profiles has an error instead of bases, the other slices keep theirs."""
     composer = ImasComposer()
-    raw_data = standard_tree_raw_data(composer, SNAP, pprime_error=(0.0, 1e-3))
+    raw_data = two_slice_raw_data(composer, SNAP, pprime_error=(0.0, 1e-3))
     xml = composer.compose([CODE_PARAMETERS], SHOT, raw_data)[CODE_PARAMETERS]
     first, second = basis_slices(xml)
     assert [child.tag for child in first] == ["pprime", "ffprime"] and "error" not in first.attrib
@@ -608,7 +678,7 @@ def test_slices_without_a_basis_keep_xrsp(snap, error):
     """Unsupported settings, and EFIT's defaults (polynomials of 3 and 1 coefficients vanishing at the boundary) of a
     run without a snap file, leave every slice without a basis, but the field composes with <xrsp>."""
     composer = ImasComposer()
-    raw_data = standard_tree_raw_data(composer, snap)
+    raw_data = two_slice_raw_data(composer, snap)
     xml = composer.compose([CODE_PARAMETERS], SHOT, raw_data)[CODE_PARAMETERS]
     assert len(ET.fromstring(xml).find("xrsp")) == 2
     for element in basis_slices(xml):
@@ -617,7 +687,7 @@ def test_slices_without_a_basis_keep_xrsp(snap, error):
 
 @pytest.mark.parametrize("no_data, snap, parts", [
     pytest.param(("PPRIME",), SNAP, ["xrsp"], id="no_profiles"),
-    pytest.param(("PLASMA",), SNAP, ["xrsp"], id="no_measured_ip"),
+    pytest.param(("CPASMA",), SNAP, ["xrsp"], id="no_cpasma"),
     pytest.param(("XRSP",), FITDELZ_SNAP, ["fitdelz", "ifitdelz"], id="no_xrsp"),
     pytest.param(("GTIME",), FITDELZ_SNAP, None, id="no_time_slices"),
     pytest.param(("XRSP",), SNAP, None, id="no_xrsp_nor_fitdelz"),
@@ -625,7 +695,7 @@ def test_slices_without_a_basis_keep_xrsp(snap, error):
 def test_parts_whose_inputs_are_missing_are_left_out(no_data, snap, parts):
     """Every part is written when its inputs exist, NoData (parts None) only when there is none."""
     composer = ImasComposer()
-    raw_data = standard_tree_raw_data(composer, snap, no_data=no_data)
+    raw_data = two_slice_raw_data(composer, snap, no_data=no_data)
     result = composer.compose([CODE_PARAMETERS], SHOT, raw_data)[CODE_PARAMETERS]
     if parts is None:
         assert result is NODE_NOT_FOUND

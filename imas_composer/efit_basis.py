@@ -44,6 +44,10 @@ KNOT_FIT_TOLERANCE = 1e-15
 
 POLYNOMIAL = 0
 TENSION_SPLINE = 6
+# kautoknt of rand_knot, which draws the knots from fixed windows (efit.F90); autoknot (1) and knot_opt (2) recentre
+# the windows on every pass and are not supported, other values keep the knots
+RAND_KNOT = 3
+UNSUPPORTED_KNOT_SEARCHES = {1: "autoknot", 2: "knot_opt"}
 # EFIT's defaults of the basis settings (set_defaults.f90). kppcur and kffcur are those of the full solution modes:
 # the block of the k-file modes is guarded by (kdata.eq.5).and.(kdata.eq.6), which never holds.
 BASIS_DEFAULTS = {
@@ -91,10 +95,11 @@ def basis_settings(values: dict) -> dict[str, dict]:
     Returns:
         `pprime` and `ffprime` settings, each with its `kind` ("polynomial" or "tension_spline") and `n_coefficients`.
         A polynomial has its `edge` (pcurbd, fcurbd), a tension spline its `knots`, its effective `tension` and,
-        where EFIT may have moved the knots (kautoknt != 0), their `knot_windows` (otherwise None).
+        where rand_knot may have moved the knots (kautoknt = 3), their `knot_windows` (otherwise None).
 
     Raises:
-        ValueError: For other kinds of basis, or a tension spline without its knots.
+        ValueError: For other kinds of basis, a tension spline without its knots, or one whose knots autoknot or
+            knot_opt moved (kautoknt = 1, 2).
     """
     settings = {**BASIS_DEFAULTS, **values}
     if settings["icprof"] in ICPROF_SETTINGS:
@@ -118,6 +123,11 @@ def basis_settings(values: dict) -> dict[str, dict]:
                     f"{names['kind']} = 6 needs at least 2 knots, the namelist sets {names['n_knots']} = {n_knots} "
                     f"and {names['knots']} = {knots.tolist()}."
                 )
+            if settings["kautoknt"] in UNSUPPORTED_KNOT_SEARCHES:
+                raise ValueError(
+                    f"kautoknt = {settings['kautoknt']} ({UNSUPPORTED_KNOT_SEARCHES[settings['kautoknt']]}): only "
+                    f"the knots of rand_knot (kautoknt = {RAND_KNOT}) can be recovered."
+                )
             knots = knots[:n_knots]
             fractions = np.full(n_knots, BASIS_DEFAULTS[names["window"]])
             given = values.get(names["window"], [])
@@ -131,7 +141,7 @@ def basis_settings(values: dict) -> dict[str, dict]:
                 "knots": knots,
                 # pptens2 of ppbasisfunc.f90 (fftens2 of ffbasisfunc.f90)
                 "tension": abs(float(settings[names["tension"]])) * (n_knots - 1) / (knots[-1] - knots[0]),
-                "knot_windows": knot_windows(knots, fractions) if settings["kautoknt"] != 0 else None,
+                "knot_windows": knot_windows(knots, fractions) if settings["kautoknt"] == RAND_KNOT else None,
             }
         else:
             raise ValueError(
@@ -143,12 +153,10 @@ def basis_settings(values: dict) -> dict[str, dict]:
 
 def knot_windows(knots: np.ndarray, fractions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
-    The windows of the interior knots in which EFIT's knot searches (kautoknt) move them.
+    The windows of the interior knots from which rand_knot (kautoknt = 3, rand_knot_opt.F90) draws them.
 
     Interior knot i moves within [k_i - f_i (k_i - k_(i-1)), k_i + f_i (k_(i+1) - k_i)] of the namelist knots k, with
-    f its appdf (affdf for FF'). rand_knot (kautoknt = 3, rand_knot_opt.F90) draws the knots from these fixed
-    windows. autoknot and knot_opt (1, 2, auto_knot.F90) centre them on the knots they have moved so far, so over
-    several passes (kakloop) a knot can leave its window.
+    f its appdf (affdf for FF').
 
     Returns:
         (lower, upper) bounds of the interior knots.
@@ -161,9 +169,11 @@ def split_coefficients(coefficients: np.ndarray, settings: dict[str, dict]) -> d
     """
     The XRSP of one time slice split into the coefficients of p' and of FF'.
 
+    XRSP holds kppcur + kffcur coefficients, followed by kwwcur of the rotation where kvtor > 0 (data_input.F90,
+    write_m.F90). The coefficients of Er (keecur) are not part of it.
+
     Raises:
-        ValueError: If XRSP does not hold exactly the coefficients of the two bases, e.g. with rotation (kwwcur),
-            Er (keecur) or edge coefficients.
+        ValueError: If XRSP does not hold exactly the coefficients of the two bases, e.g. with rotation.
     """
     n_pprime, n_ffprime = settings["pprime"]["n_coefficients"], settings["ffprime"]["n_coefficients"]
     if len(coefficients) != n_pprime + n_ffprime:

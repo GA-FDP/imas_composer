@@ -43,6 +43,8 @@ BASIS_CASES = [
     pytest.param(203877, "EFIT01", "", 2.0, "snap", False, id="203877_efit01"),
     pytest.param(203877, "EFIT02", "", 2.0, "snap", False, id="203877_efit02"),
     pytest.param(118162, "EFIT01", "", 1.8, "snap", False, id="118162_efit01"),
+    # keecur = 2: the Er coefficients are not part of XRSP
+    pytest.param(118162, "EFIT02", "", 2.0, "snap", False, id="118162_efit02_keecur"),
 ]
 # a basis case slice lies within this of its time [s]
 CASE_TIME_TOLERANCE = 1e-3
