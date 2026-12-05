@@ -43,7 +43,11 @@ BASIS_GROUPS = {"kfile": "in1", "snap": "efitin"}
 FITDELZ_GROUPS = {"kfile": "inwant", "snap": "efitin"}
 # EFIT nodes <xrsp> and <basis> of equilibrium.code.parameters are composed from
 XRSP_INPUTS = frozenset({"GTIME", "MTIME", "XRSP"})
-BASIS_INPUTS = XRSP_INPUTS | {"PLASMA", "PSIN", "PPRIME", "FFPRIM", "BCENTR", "CPASMA"}
+BASIS_INPUTS = XRSP_INPUTS | {"PSIN", "PPRIME", "FFPRIM", "BCENTR", "CPASMA"}
+# COCOS of EFIT's internal convention by the sign of Bt, in which XRSP is written. write_g.f90 multiplies the g-file
+# psi, PPRIME and FFPRIM by sign_out = -1 where the measured Ip is > 0, which gives COCOS 1 (5) for Ip > 0. Both
+# give p' and FF' the factor -1 / (2 pi) to COCOS 11.
+EFIT_INTERNAL_COCOS = {1: 3, -1: 7}
 # an a-file belongs to the equilibrium slice at the same time (ATIME and GTIME in ms, spaced by >= 20 ms)
 ATIME_TOLERANCE = 0.1
 
@@ -165,9 +169,6 @@ class EquilibriumMapper(IDSMapper):
         """
         self.efit_tree = efit_tree
         self.efit_run_id = efit_run_id
-        # The run-id runs of the EFIT tree (CAKE runs) store the k-file of every slice, the standard trees (EFIT01,
-        # EFIT02) the snap file of the run. Only the namelist of the tree is a requirement.
-        self.namelist_source = "kfile" if efit_tree == "EFIT" else "snap"
 
         # MDSplus path prefixes
         self.geqdsk_node = f'\\{efit_tree}::TOP.RESULTS.GEQDSK'
@@ -370,7 +371,7 @@ class EquilibriumMapper(IDSMapper):
         )
 
         # Internal dependency: the k-file namelists EFIT ran with, one per KTIME. Only some runs store them
-        # (CAKE runs do, the standard EFIT01/EFIT02 trees do not).
+        # (CAKE runs do, the standard EFIT01/EFIT02 trees and many scratch runs of the EFIT tree do not).
         self.specs["equilibrium._keqdsks"] = IDSEntrySpec(
             stage=RequirementStage.DIRECT,
             static_requirements=[
@@ -381,8 +382,8 @@ class EquilibriumMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        # Internal dependency: the snap file (&EFITIN) the run was set up with. The standard EFIT01/EFIT02 trees
-        # store it, and their slices have no k-files.
+        # Internal dependency: the snap file (&EFITIN) the run was set up with, e.g. by the standard EFIT01/EFIT02
+        # trees.
         self.specs["equilibrium._snap"] = IDSEntrySpec(
             stage=RequirementStage.DIRECT,
             static_requirements=[
@@ -396,9 +397,8 @@ class EquilibriumMapper(IDSMapper):
             stage=RequirementStage.COMPUTED,
             depends_on=[
                 "equilibrium._xrsp", "equilibrium._constraint_time_indices", "equilibrium._gtime",
-                "equilibrium._keqdsks" if self.namelist_source == "kfile" else "equilibrium._snap",
-                "equilibrium._psin", "equilibrium._pprime", "equilibrium._ffprim", "equilibrium._plasma",
-                "equilibrium._bcentr", "equilibrium._cpasma_cocos",
+                "equilibrium._keqdsks", "equilibrium._snap", "equilibrium._psin", "equilibrium._pprime",
+                "equilibrium._ffprim", "equilibrium._bcentr", "equilibrium._cpasma_cocos",
             ],
             compose=self._compose_code_parameters,
             ids_path="equilibrium.code.parameters",
@@ -2131,23 +2131,26 @@ class EquilibriumMapper(IDSMapper):
 
             pprime(psi_n) = sum_j xrsp_j bsppel_j(psi_n),   ffprim(psi_n) = mu0 sum_j xrsp_(kppcur+j) bsffel_j(psi_n)
 
-        in g-file units, before EFIT's output sign: the g-file PPRIME and FFPRIM are these sums times sign_out = -1
-        where the measured Ip of the slice (MEASUREMENTS.PLASMA) is > 0 and 1 otherwise (write_g.f90), while XRSP is
-        written without it. The reconstructed CPASMA does not decide it; it keeps its sign where the measured Ip is 0.
-        One <time_slice> per equilibrium time slice (XRSP is on the MEASUREMENTS time base), the unused entries
-        (netCDF fill values) are dropped and the float32 values written in their shortest exact form.
+        in g-file units and EFIT's internal convention, COCOS 3 for Bt > 0 and COCOS 7 for Bt < 0 (EFIT_INTERNAL_COCOS).
+        The g-file psi, PPRIME and FFPRIM are those of EFIT times its output sign, sign_out = -1 where the measured Ip
+        of the slice is > 0 (write_g.f90), while XRSP is written without it. One <time_slice> per equilibrium time
+        slice (XRSP is on the MEASUREMENTS time base), the unused entries (netCDF fill values) are dropped and the
+        float32 values written in their shortest exact form.
 
         The basis (kppfnc, kfffnc, knots, tensions) is an input of the run, set in the namelist of the slice
         (`_compose_slice_namelists`), with EFIT's defaults for what it does not set (efit_basis.basis_settings).
         <basis> holds one <time_slice> per equilibrium time slice with the `source` of its settings (kfile, snap or
-        defaults) and the bases of p' and FF' (efit_basis.write_basis). The coefficients are scaled to the units and
-        COCOS of profiles_1d.dpressure_dpsi and f_df_dpsi, and every basis is checked against these stored profiles;
-        where EFIT moved the knots of a spline (kautoknt) they are fitted to them (efit_basis.resolve_basis). A slice
-        whose settings are not supported or whose basis misses the stored profiles has no bases but an `error`.
-        efit_basis.efit_profile_basis evaluates a slice of the XML.
+        defaults) and the bases of p' and FF' (efit_basis.write_basis). The coefficients are transformed from EFIT's
+        internal COCOS to the units and COCOS 11 of profiles_1d.dpressure_dpsi and f_df_dpsi, and every basis is
+        checked against these stored profiles; where rand_knot moved the knots of a spline (kautoknt = 3) they are
+        fitted to them (efit_basis.resolve_basis). A slice whose settings are not supported or whose basis misses the
+        stored profiles has no bases but an `error`. The stored profiles take the COCOS identified for the whole run
+        from the mean Bt and CPASMA, so a slice whose sign_out differs from it, e.g. where the measured Ip is 0 while
+        CPASMA is not, has stored profiles of the other sign and an `error`. efit_basis.efit_profile_basis evaluates a
+        slice of the XML.
 
-        Every part is written when its inputs exist: <xrsp> needs XRSP, <basis> also the g-file profiles and the
-        measured Ip, <fitdelz> a namelist. The field is NoData only when none of them can be written.
+        Every part is written when its inputs exist: <xrsp> needs XRSP, <basis> also the g-file profiles, Bt and
+        CPASMA, <fitdelz> a namelist. The field is NoData only when none of them can be written.
 
         With fitdelz EFIT fits a rigid vertical shift of the plasma: ifitdelz = 1 translates the total flux by it
         (pflux.F90), ifitdelz = 3 the plasma current (current.f90). The settings come from the same namelists, &INWANT
@@ -2165,7 +2168,7 @@ class EquilibriumMapper(IDSMapper):
             name: raw_data[Requirement(f'{node}.{name}', self.resolve_shot(shot), self.efit_tree).as_key()]
             for node, names in (
                 (self.geqdsk_node, ("GTIME", "PSIN", "PPRIME", "FFPRIM", "BCENTR", "CPASMA")),
-                (self.measurements_node, ("MTIME", "XRSP", "PLASMA")),
+                (self.measurements_node, ("MTIME", "XRSP")),
             )
             for name in names
         }
@@ -2182,18 +2185,18 @@ class EquilibriumMapper(IDSMapper):
                 ET.SubElement(xrsp_element, "time_slice", index=str(index)).text = format_floats(used)
 
         if not missing & BASIS_INPUTS:
-            sign_out = np.where(np.asarray(inputs["PLASMA"])[time_indices] > 0, -1.0, 1.0)
             psin = np.asarray(inputs["PSIN"], dtype=np.float64)
             profiles = {
                 "pprime": np.asarray(self._compose_profiles_1d_dpressure_dpsi(shot, raw_data), dtype=np.float64),
                 "ffprime": np.asarray(self._compose_profiles_1d_f_df_dpsi(shot, raw_data), dtype=np.float64),
             }
-            # from the g-file sums of the coefficients to these profiles, before sign_out
+            # from the sums of the coefficients in EFIT's internal convention to these profiles
+            efit_cocos = EFIT_INTERNAL_COCOS[int(np.sign(np.mean(inputs["BCENTR"])))]
             factors = {
-                "pprime": self._apply_cocos_transform(
-                    1.0, shot, raw_data, "equilibrium.time_slice.profiles_1d.dpressure_dpsi"),
-                "ffprime": mu_0 * self._apply_cocos_transform(
-                    1.0, shot, raw_data, "equilibrium.time_slice.profiles_1d.f_df_dpsi"),
+                "pprime": self.cocos.transform(
+                    1.0, efit_cocos, get_cocos_transform_type("equilibrium.time_slice.profiles_1d.dpressure_dpsi")),
+                "ffprime": mu_0 * self.cocos.transform(
+                    1.0, efit_cocos, get_cocos_transform_type("equilibrium.time_slice.profiles_1d.f_df_dpsi")),
             }
             basis_element = ET.SubElement(root, "basis")
             for index, ((source, namelist), used) in enumerate(zip(namelists, coefficients)):
@@ -2208,8 +2211,7 @@ class EquilibriumMapper(IDSMapper):
                     continue
                 resolved = {
                     profile: resolve_basis(
-                        profile_settings, sign_out[index] * factors[profile] * shares[profile], psin,
-                        profiles[profile][index]
+                        profile_settings, factors[profile] * shares[profile], psin, profiles[profile][index]
                     )
                     for profile, profile_settings in settings.items()
                 }
@@ -2250,25 +2252,21 @@ class EquilibriumMapper(IDSMapper):
         """
         The namelist of every equilibrium time slice and its source.
 
-        For the run-id runs of the EFIT tree (CAKE runs) that is the k-file of the slice ("kfile", NAMELISTS:KEQDSKS,
-        matched to GTIME by KTIME), for the standard trees the snap file of the run ("snap", TOP:NAMELIST), which holds
-        for every slice. A slice without a namelist, e.g. of a run that stores none, has None ("defaults").
+        In every tree that is the k-file of the slice ("kfile", NAMELISTS:KEQDSKS, matched to GTIME by KTIME) where the
+        run stores one, as CAKE runs do, otherwise the snap file of the run ("snap", TOP:NAMELIST), which holds for
+        every slice. A slice without either has None ("defaults").
 
         Returns:
             (source, namelist text or None) per equilibrium time slice
         """
         gtime_key = Requirement(f'{self.geqdsk_node}.GTIME', self.resolve_shot(shot), self.efit_tree).as_key()
         gtime = np.asarray(raw_data[gtime_key], dtype=np.float64)
-        if self.namelist_source == "snap":
-            snap = raw_data[Requirement(f'\\{self.efit_tree}::TOP:NAMELIST', self.resolve_shot(shot), self.efit_tree).as_key()]
-            if isinstance(snap, NoData):
-                return [("defaults", None)] * len(gtime)
-            return [("snap", str(np.asarray(snap)))] * len(gtime)
-
+        snap = raw_data[Requirement(f'\\{self.efit_tree}::TOP:NAMELIST', self.resolve_shot(shot), self.efit_tree).as_key()]
+        fallback = ("defaults", None) if isinstance(snap, NoData) else ("snap", str(np.asarray(snap)))
         keqdsks = raw_data[Requirement(f'{self.namelists_node}:KEQDSKS', self.resolve_shot(shot), self.efit_tree).as_key()]
         ktime = raw_data[Requirement(f'{self.namelists_node}:KEQDSKS:KTIME', self.resolve_shot(shot), self.efit_tree).as_key()]
         if isinstance(keqdsks, NoData) or isinstance(ktime, NoData):
-            return [("defaults", None)] * len(gtime)
+            return [fallback] * len(gtime)
         namelists = np.asarray(keqdsks).astype(str)
         ktime = np.asarray(ktime, dtype=np.float64)
         if namelists.ndim != 2 or len(namelists) != len(ktime):
@@ -2279,7 +2277,7 @@ class EquilibriumMapper(IDSMapper):
         slices = []
         for time in gtime:
             matches = np.flatnonzero(np.abs(ktime - time) < KTIME_TOLERANCE)
-            slices.append(("kfile", "\n".join(namelists[matches[0]])) if len(matches) else ("defaults", None))
+            slices.append(("kfile", "\n".join(namelists[matches[0]])) if len(matches) else fallback)
         return slices
 
     @staticmethod
