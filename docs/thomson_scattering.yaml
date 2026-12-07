@@ -62,16 +62,22 @@ entries:
       - thomson_scattering._calib_nums
       
   thomson_scattering.channel.name:
-    summary: Channel name
+    summary: Subsystem the channel belongs to
     description: |
-      Format: TS_{system}_r{lens}_{channel}
-      Examples: TS_tangential_r+2_5, TS_core_r-1_0
-      
+      Format: {system}_r{lens}[_wide]
+      Examples: core_r+0, core_r+1, tangential_r+0, tangential_r+0_wide
+
       Construction:
       - system: tangential/divertor/core (lowercase)
       - lens: from hwmapints[:, 2], with sign indicating viewing direction
-      - channel: 0-indexed channel number within system
-    format: TS_{system}_r{lens:+0d}_{channel}
+      - _wide: appended for channels at R > 2.2 m
+
+      Channels sharing a name share collection optics and therefore a
+      calibration, so this is the grouping to use for per-subsystem
+      calibration factors (same grouping as ida_lite). This is the DD 3.41
+      channel.name; the DD 3 -> 4 conversion moves it to channel.description.
+      OMAS writes TS_{system}_r{lens}_{channel} instead.
+    format: "{system}_r{lens:+0d}[_wide]"
     omas_path: ods['thomson_scattering']['channel'][i]['name']
     stage: COMPUTED
     depends_on:

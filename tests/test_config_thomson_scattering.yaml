@@ -2,7 +2,9 @@
 
 # Fields to skip OMAS comparison for (composer still tested)
 # Format: field_path: "reason for skipping"
-skip_fields: {}
+skip_fields: {
+  "thomson_scattering.channel.name": "OMAS writes TS_{system}_r{lens}_{channel}; composer writes the subsystem (DD 3.41 name, DD 4 description)."
+}
 
 # Requirement validation settings
 requirement_validation:
