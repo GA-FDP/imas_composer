@@ -94,6 +94,18 @@ def test_deuterium_is_labelled_as_hydrogen():
     assert _parse_lineid('D I 3-2', 'TANGENTIAL', 1)['label'] == '2H1'
 
 
+@pytest.mark.parametrize('lineid,line', [
+    ('C VI 8-7', 'C VI (8-7)'),
+    ('CVI8-7', 'C VI (8-7)'),
+    (b'He II 4-3', 'He II (4-3)'),
+    ('C IV 6h-7i', 'C IV (6h-7i)'),
+    ('D I 3-2', 'D I (3-2)'),   # the element as observed, not the H of the ion label
+])
+def test_line_follows_the_dd_processed_line_notation(lineid, line):
+    """processed_line.label: spectroscopic element and charge state, transition in round brackets."""
+    assert _parse_lineid(lineid, 'TANGENTIAL', 1)['line'] == line
+
+
 @pytest.mark.parametrize('lineid', [b'C VI 8-7', np.str_('C VI 8-7'), np.array('C VI 8-7'),
                                     '  C VI 8-7  ', 'CVI8-7'])
 def test_parse_lineid_accepts_mdsplus_string_flavours(lineid):
