@@ -9,6 +9,11 @@ field_exceptions: {}
 # Fields to skip OMAS comparison for (composer still tested)
 # Format: field_path: "reason for skipping"
 skip_fields: {
+  "charge_exchange.channel.name": "OMAS writes impCER_{sub}{ch:02d}; composer writes the subsystem (DD 3.41 name, DD 4 description).",
+  "charge_exchange.channel.spectrum.processed_line.label": "OMAS does not map the processed line.",
+  "charge_exchange.channel.spectrum.processed_line.radiance.data": "OMAS does not map the processed line.",
+  "charge_exchange.channel.spectrum.processed_line.radiance.time": "OMAS does not map the processed line.",
+  "charge_exchange.channel.ion.n_i.error": "OMAS does not support error",
   "charge_exchange.channel.ion.n_i_over_n_e.data_error_upper": "Not mapped in OMAS due to missing FZ(system)*_ERR entries.",
   "charge_exchange.channel.ion.n_i.data_error_upper": "Not mapped in OMAS due to missing NZ(system)*_ERR entries.",
   "charge_exchange.channel.ion.t_i.error": "OMAS does not support error",
