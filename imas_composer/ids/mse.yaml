@@ -1,0 +1,20 @@
+# MSE raw measurement configuration for DIII-D (EFIT02 MEASUREMENTS)
+
+# Static values (hardcoded, not from MDSplus)
+static_values: {}
+
+# Supported fields (raw MEASUREMENTS nodes, one field per node)
+fields:
+  - mtime
+  - rrgam
+  - zzgam
+  - a1gam
+  - a2gam
+  - a3gam
+  - a4gam
+  - a5gam
+  - a6gam
+  - tangam
+  - cmgam
+  - siggam
+  - fwtgam
