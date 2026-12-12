@@ -25,6 +25,10 @@ per-quantity ``.time`` convention established by ``tau_energy`` is used instead:
   - summary.global_quantities.power_ohm                ← EFIT RESULTS.CONFINEMENT.POWER:POH
   - summary.global_quantities.power_radiated_inside_lcfs
                                                        ← SPECTROSCOPY bolometer BOLFIT01
+
+Internal inductance, from the real-time EFIT (see REALTIME_EFIT_TREE), on its own
+``.time`` like the power terms:
+  - summary.global_quantities.li   ← EFITRT1 RESULTS.AEQDSK.LI3
 """
 
 from dataclasses import dataclass
@@ -54,6 +58,15 @@ class _PowerSignal:
     treename: str = None
     to_watts: float = 1.0
     from_efit: bool = False
+
+
+# The real-time EFIT run of every shot. li_3 is taken from it rather than from the
+# configured EFIT tree, so that a consumer can get the magnetic energy of the plasma
+# current without depending on an offline reconstruction. It is keyed by the plain
+# shot number, whatever EFIT run id is configured.
+REALTIME_EFIT_TREE = "EFITRT1"
+LI3_NODE = rf"\{REALTIME_EFIT_TREE}::TOP.RESULTS.AEQDSK.LI3"
+LI3_TIME_NODE = rf"\{REALTIME_EFIT_TREE}::TOP.RESULTS.AEQDSK.ATIME"
 
 
 # Power balance terms, keyed by the IDS path they fill (without the .value/.time leaf).
@@ -175,6 +188,31 @@ class SummaryMapper(IDSMapper):
         for ids_prefix, signal in POWER_SIGNALS.items():
             self._build_power_specs(ids_prefix, signal)
 
+        # --- internal: li_3 of the real-time EFIT and its time base (ms) ---
+        self.specs["summary._li3"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[Requirement(LI3_NODE, 0, REALTIME_EFIT_TREE)],
+            ids_path="summary._li3",
+            docs_file=self.CONFIG_PATH,
+        )
+        self.specs["summary._li3_time"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[Requirement(LI3_TIME_NODE, 0, REALTIME_EFIT_TREE)],
+            ids_path="summary._li3_time",
+            docs_file=self.CONFIG_PATH,
+        )
+
+        # --- public: summary.global_quantities.li.value / .time ---
+        # Both leaves depend on both nodes, for the same reason as the power terms.
+        for leaf, compose in (("value", self._compose_li_value), ("time", self._compose_li_time)):
+            self.specs[f"summary.global_quantities.li.{leaf}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=["summary._li3", "summary._li3_time"],
+                compose=compose,
+                ids_path=f"summary.global_quantities.li.{leaf}",
+                docs_file=self.CONFIG_PATH,
+            )
+
     def _build_power_specs(self, ids_prefix: str, signal: _PowerSignal):
         """Register the value/time pair of one power balance term.
 
@@ -283,6 +321,37 @@ class SummaryMapper(IDSMapper):
             raw_data[self._power_time_requirement(signal, shot).as_key()], dtype=float
         ).reshape(-1)
         return times[self._finite_mask(shot, raw_data, signal)] / 1e3
+
+    def _li3_mask(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Samples of the real-time li_3 that both leaves keep.
+
+        The real-time EFIT writes li_3 = 0 for a slice it did not reconstruct (before
+        breakdown and after the plasma is gone), so non-positive values are dropped
+        along with non-finite ones. Large values during the current quench are kept:
+        they are the reconstruction's answer, not a missing one.
+
+        Raises:
+            ValueError: If li_3 and ATIME have different lengths.
+        """
+        li3 = np.asarray(raw_data[Requirement(LI3_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        times = np.asarray(raw_data[Requirement(LI3_TIME_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        li3, times = li3.reshape(-1), times.reshape(-1)
+        if li3.shape != times.shape:
+            raise ValueError(
+                f"{LI3_NODE} has {li3.size} samples but its time base {LI3_TIME_NODE} has {times.size}. "
+                f"The two cannot be paired, so li cannot be mapped for shot {shot}."
+            )
+        return np.isfinite(li3) & (li3 > 0) & np.isfinite(times)
+
+    def _compose_li_value(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the internal inductance li_3 (dimensionless) of the real-time EFIT."""
+        li3 = np.asarray(raw_data[Requirement(LI3_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        return li3.reshape(-1)[self._li3_mask(shot, raw_data)]
+
+    def _compose_li_time(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the time base of li_3 in s (ATIME is stored in ms)."""
+        times = np.asarray(raw_data[Requirement(LI3_TIME_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        return times.reshape(-1)[self._li3_mask(shot, raw_data)] / 1e3
 
     def _compose_tau_energy_value(self, shot: int, raw_data: dict) -> np.ndarray:
         """

@@ -15,6 +15,9 @@
 # single `summary.time`; putting them there would mean picking one time base and
 # resampling the other three, which is a choice for the consumer and not for the
 # mapper.  See POWER_SIGNALS in summary.py for the nodes and their stored units.
+#
+# global_quantities.li is li_3 from the real-time EFIT (EFITRT1), not from the
+# configured EFIT tree, on its own `.time` like the power terms.
 
 # Supported fields (complete list of implemented IDS paths)
 fields:
@@ -28,4 +31,6 @@ fields:
   - heating_current_drive.power_launched_nbi.time
   - heating_current_drive.power_launched_ec.value
   - heating_current_drive.power_launched_ec.time
+  - global_quantities.li.value
+  - global_quantities.li.time
   - description
