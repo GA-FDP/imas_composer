@@ -119,8 +119,9 @@ class CakeSelector(QtWidgets.QWidget):
         row1.addWidget(QtWidgets.QLabel('Tag:'))
         self._flavor_combo = QtWidgets.QComboBox()
         # Items are populated from D3DRDB by _populate_tags() so the list stays up to date.
-        self._flavor_combo.setCurrentText(self._flavor)
+        # Editable first: on a non-editable combo without items setCurrentText does nothing.
         self._flavor_combo.setEditable(True)
+        self._flavor_combo.setCurrentText(self._flavor)
         self._flavor_combo.setFixedWidth(180)
         row1.addWidget(self._flavor_combo)
 

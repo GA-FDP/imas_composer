@@ -70,3 +70,4 @@ read this file. When a defect escapes review, its fix adds an entry here.
 | Tests | Only checks shape or "it runs" | `.claude/TESTING_GUIDE.md` |
 | Tests | A test module whose name matches no CI job never runs, so its failures go unseen | `test_zipfit_grid_axes` (#106), summary IDS missing from the hand-kept `ids` matrix |
 | Hygiene | Merge resolution that drops or duplicates code | #133 |
+| Plotting apps | Widget state set before the widget can hold it, such as `setCurrentText` on a combo box that is neither editable nor holds items, is dropped without an error; no test builds the widgets offscreen | `CakeSelector` tag from #115 (`ssd/cake_selector_initial_tag`) |
