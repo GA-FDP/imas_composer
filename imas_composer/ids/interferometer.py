@@ -5,15 +5,18 @@ See OMAS: omas/machine_mappings/d3d.py::interferometer_polarimeter_hardware
 and interferometer_polarimeter_data
 """
 
+import logging
 from typing import Dict, List
 import numpy as np
 from scipy.interpolate import interp1d
 
-from ..core import RequirementStage, Requirement, IDSEntrySpec
+from ..core import RequirementStage, Requirement, IDSEntrySpec, NoData
 from .base import IDSMapper
 from scipy.signal import medfilt
 from typing import Tuple
 import awkward as ak
+
+logger = logging.getLogger(__name__)
 
 
 class InterferometerMapper(IDSMapper):
@@ -31,6 +34,33 @@ class InterferometerMapper(IDSMapper):
     DOCS_PATH = "interferometer.yaml"
     CONFIG_PATH = "interferometer.yaml"
 
+    # MDSplus tree holding the RIP signals
+    RIP_TREE = "RPI"
+
+    # The four interferometer measurements a RIP channel is built from, for shots >= 177052.
+    RIP_MEASUREMENTS = ('a1', 'a3', 'b1', 'b3')
+
+    # First shot with the four-measurement RIP format; before it a channel is a single node
+    # without an error estimate.
+    RIP_MULTI_MEASUREMENT_SHOT = 177052
+
+    # Single-pass phase-to-line-integrated-density calibration [m^-2 per degree of phase], and
+    # the extra scale of the toroidal channel. Both from ida_lite's D3D/synt_diags/RIP.py.
+    RIP_PHASE_TO_DENSITY = 6.71e15
+    RIP_T_CHANNEL_SCALE = 1.436
+
+    # A channel needs this many samples before t = 0 for the offset subtraction and the noise
+    # estimate to mean anything. ida_lite raises NoDataError below it (seen on #204441).
+    RIP_MIN_PRE_SHOT_SAMPLES = 100
+
+    # Block length of the second-difference noise estimate used on the single-node shots, from
+    # ida_lite's `n = 20`.
+    RIP_NOISE_BLOCK = 20
+
+    # A channel whose shot-averaged line density falls below this is miscalibrated rather than
+    # measuring a low density, and is switched off. ida_lite's threshold, seen on #175492.
+    RIP_MIN_MEAN_DENSITY = 1e18  # [m^-2]
+
     def __init__(self, include_rip: bool = False, **kwargs):
         """
         Initialize Interferometer mapper.
@@ -40,6 +70,10 @@ class InterferometerMapper(IDSMapper):
             **kwargs: Additional parameters passed to base class
         """
         self.include_rip = include_rip
+
+        # (shot, dropped channels) already reported by _available_rip_channels, so that the
+        # warning appears once instead of once per per-channel field.
+        self._warned_unusable_rip = set()
 
         # Initialize base class (loads config, static_values, supported_fields)
         super().__init__(**kwargs)
@@ -92,8 +126,123 @@ class InterferometerMapper(IDSMapper):
             # New format: RIP{channel}
             return f'RIP{channel}'
 
+    def _rip_signal_paths(self, channel: str, pulse: int) -> Tuple[List[str], str]:
+        """
+        MDSplus paths a single RIP channel is built from.
+
+        Parameters
+        ----------
+        channel : str
+            RIP channel name, one of 'Z', 'P', 'N', 'T'.
+        pulse : int
+            Shot number; the node layout changed at `RIP_MULTI_MEASUREMENT_SHOT`.
+
+        Returns
+        -------
+        signal_paths : list of str
+            The phase signal nodes, one before `RIP_MULTI_MEASUREMENT_SHOT` and four after.
+        time_path : str
+            The node whose dimension carries the channel's time base.
+        """
+        identifier = self._get_rip_identifier(channel, pulse)
+        if pulse < self.RIP_MULTI_MEASUREMENT_SHOT:
+            return [f"\\{self.RIP_TREE}::{identifier}"], f"\\{self.RIP_TREE}::{identifier}"
+        signal_paths = [f"\\{self.RIP_TREE}::{identifier}{m}PHIS" for m in self.RIP_MEASUREMENTS]
+        return signal_paths, f"\\{self.RIP_TREE}::{identifier}A1PHIS"
+
+    def _available_rip_channels(self, shot: int, raw_data: dict) -> List[str]:
+        """
+        The RIP channels of this shot whose MDSplus nodes actually hold data.
+
+        The RPI tree is empty for a large fraction of shots, and a single missing node used to
+        propagate as `NoData` for the whole `interferometer.channel.n_e_line`, taking the CO2
+        chords with it. Dropping the unusable RIP channels here keeps the CO2 chords, and keeps
+        every per-channel field of the IDS the same length, because they all go through this
+        method. Composing a channel out of only part of its four measurements is deliberately not
+        attempted: the error estimate is their spread, so it would be meaningless.
+
+        Parameters
+        ----------
+        shot : int
+            Shot number.
+        raw_data : dict
+            Fetched requirements, keyed by `Requirement.as_key()`. Must contain the RIP
+            requirements, which every spec reaching this method declares via
+            `interferometer._rip_data` and `interferometer._rip_time`.
+
+        Returns
+        -------
+        list of str
+            The usable channel names, in the order of `_get_rip_channel_names`. Empty if the
+            shot predates RIP or if no channel holds data.
+
+        Raises
+        ------
+        KeyError
+            If a RIP requirement was never fetched, which means the calling spec is missing
+            `interferometer._rip_data` or `interferometer._rip_time` in its `depends_on`.
+        """
+        channels = self._get_rip_channel_names(shot)
+        if not channels:
+            return []
+
+        available = []
+        unusable = {}
+        for channel in channels:
+            signal_paths, time_path = self._rip_signal_paths(channel, shot)
+            keys = [Requirement(path, shot, self.RIP_TREE).as_key() for path in signal_paths]
+            keys.append(Requirement(f"dim_of({time_path})", shot, self.RIP_TREE).as_key())
+
+            reasons = []
+            for key in keys:
+                if key not in raw_data:
+                    raise KeyError(
+                        f"RIP requirement {key[0]} of #{shot} was never fetched. The spec that "
+                        f"called _available_rip_channels must depend on 'interferometer._rip_data' "
+                        f"and 'interferometer._rip_time'."
+                    )
+                value = raw_data[key]
+                if isinstance(value, NoData):
+                    reasons.append(f"{key[0]}: {value}")
+                elif np.size(value) == 0:
+                    reasons.append(f"{key[0]}: node is empty")
+
+            if not reasons:
+                # The offset subtraction and the noise estimate are both built on the samples
+                # before t = 0, so a channel that starts too late carries no usable zero point.
+                time_key = Requirement(f"dim_of({time_path})", shot, self.RIP_TREE).as_key()
+                n_pre_shot = int(np.searchsorted(raw_data[time_key] / 1e3, 0.0))
+                if n_pre_shot < self.RIP_MIN_PRE_SHOT_SAMPLES:
+                    reasons.append(
+                        f"only {n_pre_shot} samples before t = 0, "
+                        f"fewer than the {self.RIP_MIN_PRE_SHOT_SAMPLES} the offset subtraction needs"
+                    )
+
+            if reasons:
+                unusable[channel] = reasons
+            else:
+                available.append(channel)
+
+        # Every per-channel field asks the same question, so warn once per shot and outcome.
+        if unusable and (shot, tuple(unusable)) not in self._warned_unusable_rip:
+            self._warned_unusable_rip.add((shot, tuple(unusable)))
+            logger.warning(
+                "#%d: dropping RIP channel(s) %s; the CO2 chords are kept. %s",
+                shot,
+                ", ".join(unusable),
+                "; ".join(f"{ch} -> {r[0]}" for ch, r in unusable.items()),
+            )
+        return available
+
     def _build_specs(self):
         """Build all IDS entry specifications"""
+
+        # Which channels the IDS has is only known once the RIP nodes have been fetched, because a
+        # channel whose nodes are empty is dropped (see _available_rip_channels). Every field that
+        # is one value per channel therefore depends on the RIP data, not only the measurements.
+        channel_set_deps = (
+            ["interferometer._rip_data", "interferometer._rip_time"] if self.include_rip else []
+        )
 
         # CO2 measurement data requirements
         for i, name in enumerate(self.CO2_CHANNEL_NAMES):
@@ -157,7 +306,7 @@ class InterferometerMapper(IDSMapper):
         # Channel metadata (arrays across all channels)
         self.specs["interferometer.channel.identifier"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_channel_identifier,
             ids_path="interferometer.channel.identifier",
             docs_file=self.DOCS_PATH
@@ -165,7 +314,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.name"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_channel_name,
             ids_path="interferometer.channel.name",
             docs_file=self.DOCS_PATH
@@ -174,7 +323,7 @@ class InterferometerMapper(IDSMapper):
         # Line of sight geometry (arrays across all channels)
         self.specs["interferometer.channel.line_of_sight.first_point.r"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_first_point_r,
             ids_path="interferometer.channel.line_of_sight.first_point.r",
             docs_file=self.DOCS_PATH
@@ -182,7 +331,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.first_point.z"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_first_point_z,
             ids_path="interferometer.channel.line_of_sight.first_point.z",
             docs_file=self.DOCS_PATH
@@ -190,7 +339,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.first_point.phi"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_first_point_phi,
             ids_path="interferometer.channel.line_of_sight.first_point.phi",
             docs_file=self.DOCS_PATH
@@ -198,7 +347,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.second_point.r"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_second_point_r,
             ids_path="interferometer.channel.line_of_sight.second_point.r",
             docs_file=self.DOCS_PATH
@@ -206,7 +355,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.second_point.z"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_second_point_z,
             ids_path="interferometer.channel.line_of_sight.second_point.z",
             docs_file=self.DOCS_PATH
@@ -214,7 +363,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.second_point.phi"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_second_point_phi,
             ids_path="interferometer.channel.line_of_sight.second_point.phi",
             docs_file=self.DOCS_PATH
@@ -222,7 +371,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.third_point.r"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_third_point_r,
             ids_path="interferometer.channel.line_of_sight.third_point.r",
             docs_file=self.DOCS_PATH
@@ -230,7 +379,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.third_point.z"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_third_point_z,
             ids_path="interferometer.channel.line_of_sight.third_point.z",
             docs_file=self.DOCS_PATH
@@ -238,7 +387,7 @@ class InterferometerMapper(IDSMapper):
 
         self.specs["interferometer.channel.line_of_sight.third_point.phi"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_third_point_phi,
             ids_path="interferometer.channel.line_of_sight.third_point.phi",
             docs_file=self.DOCS_PATH
@@ -247,7 +396,7 @@ class InterferometerMapper(IDSMapper):
         # Wavelength (array across all channels)
         self.specs["interferometer.channel.wavelength.value"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=[],
+            depends_on=channel_set_deps,
             compose=self._compose_wavelength,
             ids_path="interferometer.channel.wavelength.value",
             docs_file=self.DOCS_PATH
@@ -256,17 +405,16 @@ class InterferometerMapper(IDSMapper):
         # Measurement data (arrays across all channels)
         self.specs["interferometer.channel.n_e_line.time"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["interferometer._co2_time"] + (["interferometer._rip_time"] if self.include_rip else []),
+            depends_on=["interferometer._co2_time"] + channel_set_deps,
             compose=self._compose_n_e_line_time,
             ids_path="interferometer.channel.n_e_line.time",
             docs_file=self.DOCS_PATH
         )
 
         # Density data depends on all channel density requirements
-        density_deps = [f"interferometer._co2_channel_{i}_density" for i in range(self.N_CO2_CHANNELS)]
-        if self.include_rip:
-            density_deps.append("interferometer._rip_data")
-            density_deps.append("interferometer._rip_time")
+        density_deps = [
+            f"interferometer._co2_channel_{i}_density" for i in range(self.N_CO2_CHANNELS)
+        ] + channel_set_deps
 
         self.specs["interferometer.channel.n_e_line.data"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
@@ -362,74 +510,91 @@ class InterferometerMapper(IDSMapper):
 
         Returns empty list if shot < 168823 (no RIP available).
         """
-        rip_channels = self._get_rip_channel_names(shot)
-        if not rip_channels:
-            return []
-
         requirements = []
-        tree = 'RPI'
-
-        # Interferometer measurements: a1, a3, b1, b3
-        interferometer_measurements = ['a1', 'a3', 'b1', 'b3']
-
-        for ch in rip_channels:
-            identifier = self._get_rip_identifier(ch, shot)
-
-            if shot < 177052:
-                requirements.append(Requirement(f"\\{tree}::{identifier}", shot, tree))
-            else:
-                for m in interferometer_measurements:
-                    requirements.append(Requirement(f"\\{tree}::{identifier}{m}PHIS", shot, tree))
+        for ch in self._get_rip_channel_names(shot):
+            signal_paths, _ = self._rip_signal_paths(ch, shot)
+            requirements.extend(Requirement(path, shot, self.RIP_TREE) for path in signal_paths)
 
         return requirements
 
     def _derive_rip_time_requirement(self, shot: int, raw_data: dict) -> List[Requirement]:
         """Derive RIP time requirements for all channels."""
-        rip_channels = self._get_rip_channel_names(shot)
-        if not rip_channels:
-            return []
-
-        tree = 'RPI'
         requirements = []
-
-        for ch in rip_channels:
-            identifier = self._get_rip_identifier(ch, shot)
-
-            if shot < 177052:
-                time_path = f"\\{tree}::{identifier}"
-            else:
-                time_path = f"\\{tree}::{identifier}A1PHIS"
-
-            requirements.append(Requirement(f"dim_of({time_path})", shot, tree))
+        for ch in self._get_rip_channel_names(shot):
+            _, time_path = self._rip_signal_paths(ch, shot)
+            requirements.append(Requirement(f"dim_of({time_path})", shot, self.RIP_TREE))
 
         return requirements
+
+    def _phase_noise(self, phase: np.ndarray) -> np.ndarray:
+        """
+        Random-noise level of a phase trace, from its second difference block by block.
+
+        Ported from ida_lite's D3D/synt_diags/RIP.py, which estimates the noise of the
+        single-node RIP channels as
+
+            np.diff(phase.reshape(-1, nt // n, n), 2, axis=2).std(2)
+
+        with `n = 20`, then tiles the per-block value back over the block. The second difference
+        suppresses the plasma signal, which is smooth on 20 samples, and leaves the noise; it is
+        not normalised, so the estimate is larger than the sample standard deviation by about
+        sqrt(6). That conservative scaling is kept, because it is what the production fits used.
+
+        Parameters
+        ----------
+        phase : np.ndarray
+            Phase trace [deg], one channel.
+
+        Returns
+        -------
+        np.ndarray
+            Noise level per sample [deg], the same length as `phase`.
+
+        Raises
+        ------
+        ValueError
+            If the trace is shorter than one block, which no real RIP channel is.
+        """
+        n_samples = len(phase)
+        block = self.RIP_NOISE_BLOCK
+        n_blocks = n_samples // block
+        if n_blocks < 1:
+            raise ValueError(
+                f"A RIP phase trace of {n_samples} samples is shorter than the "
+                f"{block}-sample block the noise estimate needs."
+            )
+
+        blocks = phase[: n_blocks * block].reshape(n_blocks, block)
+        noise = np.diff(blocks, n=2, axis=1).std(axis=1)
+
+        # Back to one value per sample. ida_lite truncates the trace to whole blocks instead; the
+        # tail is carried over here so that the error keeps the length of the data.
+        per_sample = np.repeat(noise, block)
+        return np.concatenate([per_sample, np.full(n_samples - len(per_sample), noise[-1])])
 
     def _process_rip_phase_data(self, shot: int, raw_data: dict, channel: str):
         """
         Process RIP phase data for a single channel, applying all corrections.
 
         Returns:
-            tuple: (phase, phase_error) where phase_error is None for shots < 177052
+            tuple: (time_s, phase, phase_error), all the same length
         """
-        tree = 'RPI'
-        identifier = self._get_rip_identifier(channel, shot)
-        interferometer_measurements = ['a1', 'a3', 'b1', 'b3']
-        n_int = len(interferometer_measurements)
+        signal_paths, time_path = self._rip_signal_paths(channel, shot)
 
         # Get time and ioff
-        if shot < 177052:
-            time_path = f"\\{tree}::{identifier}"
-        else:
-            time_path = f"\\{tree}::{identifier}A1PHIS"
-        time_key = Requirement(f"dim_of({time_path})", shot, tree).as_key()
+        time_key = Requirement(f"dim_of({time_path})", shot, self.RIP_TREE).as_key()
         time_ms = raw_data[time_key]
         time_s = time_ms / 1e3
         ioff = np.searchsorted(time_s, 0)
 
-        if shot < 177052:
-            # Old format - single measurement (no error estimate)
-            rip_key = Requirement(f"\\{tree}::{identifier}", shot, tree).as_key()
+        if shot < self.RIP_MULTI_MEASUREMENT_SHOT:
+            # Old format - a single node, so there is no spread across measurements to take.
+            rip_key = Requirement(signal_paths[0], shot, self.RIP_TREE).as_key()
             phase_data = raw_data[rip_key].copy()
+
+            # Standard deviation of the pre-shot samples, i.e. of the offset itself. Taken before
+            # the subtraction, as in ida_lite; subtracting a constant does not change it.
+            offset_error = phase_data[1:ioff].std()
 
             # Offset correction: subtract mean before t=0
             if ioff > 1:
@@ -438,13 +603,13 @@ class InterferometerMapper(IDSMapper):
 
             # Sign correction: ensure positivity
             phase = phase_data * np.sign(phase_data.mean())
-            phase_error = None
+            phase_error = self._phase_noise(phase) + offset_error
         else:
             # New format - process 4 measurements with unwrapping and fringe corrections
-            phases = np.zeros([n_int, len(time_s)])
+            phases = np.zeros([len(signal_paths), len(time_s)])
 
-            for i, m in enumerate(interferometer_measurements):
-                rip_key = Requirement(f"\\{tree}::{identifier}{m}PHIS", shot, tree).as_key()
+            for i, path in enumerate(signal_paths):
+                rip_key = Requirement(path, shot, self.RIP_TREE).as_key()
                 phase_data = raw_data[rip_key].copy()
 
                 # Offset correction: subtract mean before t=0
@@ -522,13 +687,27 @@ class InterferometerMapper(IDSMapper):
         }
 
     def _get_rip_conversion_factor(self, channel: str) -> float:
-        """Get RIP phase-to-density conversion factor."""
+        """
+        RIP phase-to-density conversion factor [m^-2/deg], single pass times two.
+
+        From ida_lite D3D/synt_diags/RIP.py::load_data:
+
+            ne_integ = ne_phase * 6.71e15
+            if 'T' in channels:
+                ne_integ[3] *= 1.436
+
+        so the toroidal channel's factor is the common one *scaled* by 1.436, not 1.436 on its
+        own. Dropping the 6.71e15 put the T channel at ~1e4 m^-2 instead of ~1e20, where the
+        signal-threshold filter silently discarded it.
+
+        The factor 2 turns the single-pass calibration above into the double-pass value, which is
+        what the line of sight of this IDS describes: first_point -> second_point -> third_point
+        runs from Rout to Rin and back.
+        """
+        single_pass = self.RIP_PHASE_TO_DENSITY
         if channel == 'T':
-            # Factor 2 since we want double pass value
-            return 1.436*2.0
-        else:
-            # Factor 2 since we want double pass value
-            return 6.71e15*2.0  # m^-2/rad
+            single_pass *= self.RIP_T_CHANNEL_SCALE
+        return single_pass * 2.0
 
     # Compose functions - Channel metadata
     def _compose_channel_identifier(self, shot: int, raw_data: dict) -> np.ndarray:
@@ -536,7 +715,7 @@ class InterferometerMapper(IDSMapper):
         identifiers = self.CO2_CHANNEL_NAMES.copy()
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 identifiers.append(self._get_rip_identifier(ch, shot))
 
@@ -547,7 +726,7 @@ class InterferometerMapper(IDSMapper):
         names = self.CO2_CHANNEL_NAMES.copy()
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 names.append(self._get_rip_identifier(ch, shot))
 
@@ -559,7 +738,7 @@ class InterferometerMapper(IDSMapper):
         r_values = [self._get_co2_geometry(i)['first_point']['r'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 r_values.append(self._get_rip_geometry(ch, shot)['first_point']['r'])
 
@@ -570,7 +749,7 @@ class InterferometerMapper(IDSMapper):
         z_values = [self._get_co2_geometry(i)['first_point']['z'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 z_values.append(self._get_rip_geometry(ch, shot)['first_point']['z'])
 
@@ -581,7 +760,7 @@ class InterferometerMapper(IDSMapper):
         phi_values = [self._get_co2_geometry(i)['first_point']['phi'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 phi_values.append(self._get_rip_geometry(ch, shot)['first_point']['phi'])
 
@@ -592,7 +771,7 @@ class InterferometerMapper(IDSMapper):
         r_values = [self._get_co2_geometry(i)['second_point']['r'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 r_values.append(self._get_rip_geometry(ch, shot)['second_point']['r'])
 
@@ -603,7 +782,7 @@ class InterferometerMapper(IDSMapper):
         z_values = [self._get_co2_geometry(i)['second_point']['z'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 z_values.append(self._get_rip_geometry(ch, shot)['second_point']['z'])
 
@@ -614,7 +793,7 @@ class InterferometerMapper(IDSMapper):
         phi_values = [self._get_co2_geometry(i)['second_point']['phi'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             for ch in rip_channels:
                 phi_values.append(self._get_rip_geometry(ch, shot)['second_point']['phi'])
 
@@ -633,7 +812,7 @@ class InterferometerMapper(IDSMapper):
         r_values = [self._get_co2_geometry(i)['first_point']['r'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             # RIP channels: third_point exists (same as first_point)
             for ch in rip_channels:
                 r_values.append(self._get_rip_geometry(ch, shot)['first_point']['r'])
@@ -653,7 +832,7 @@ class InterferometerMapper(IDSMapper):
         z_values = [self._get_co2_geometry(i)['first_point']['z'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             # RIP channels: third_point exists (same as first_point)
             for ch in rip_channels:
                 z_values.append(self._get_rip_geometry(ch, shot)['first_point']['z'])
@@ -673,7 +852,7 @@ class InterferometerMapper(IDSMapper):
         phi_values = [self._get_co2_geometry(i)['first_point']['phi'] for i in range(self.N_CO2_CHANNELS)]
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             # RIP channels: third_point exists (same as first_point)
             for ch in rip_channels:
                 phi_values.append(self._get_rip_geometry(ch, shot)['first_point']['phi'])
@@ -695,7 +874,7 @@ class InterferometerMapper(IDSMapper):
         wavelengths = [[10.6e-6]] * self.N_CO2_CHANNELS  # CO2 laser
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             wavelengths.extend([[461.5e-6]] * len(rip_channels))  # RIP laser
 
         return ak.Array(wavelengths)
@@ -719,24 +898,12 @@ class InterferometerMapper(IDSMapper):
         all_times = [co2_time_s] * self.N_CO2_CHANNELS
 
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
-            if rip_channels:
-                # Get RIP time
-                tree = 'RPI'
-                ch = rip_channels[0]
-                identifier = self._get_rip_identifier(ch, shot)
-
-                if shot < 177052:
-                    time_path = f"\\{tree}::{identifier}"
-                else:
-                    time_path = f"\\{tree}::{identifier}A1PHIS"
-
-                rip_time_key = Requirement(f"dim_of({time_path})", shot, tree).as_key()
-                rip_time_ms = raw_data[rip_time_key]
-                rip_time_s = rip_time_ms / 1.0e3
-
-                # All RIP channels share the same time
-                all_times.extend([rip_time_s] * len(rip_channels))
+            # Each RIP channel brings its own time base. They agree in practice, but reading each
+            # channel's own node keeps this correct when a channel is dropped as unusable.
+            for ch in self._available_rip_channels(shot, raw_data):
+                _, time_path = self._rip_signal_paths(ch, shot)
+                rip_time_key = Requirement(f"dim_of({time_path})", shot, self.RIP_TREE).as_key()
+                all_times.append(raw_data[rip_time_key] / 1.0e3)
 
         # Return as awkward array since time bases may differ
         return ak.Array(all_times)
@@ -760,7 +927,7 @@ class InterferometerMapper(IDSMapper):
 
         # RIP data (if enabled and available)
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             if rip_channels:
                 for ch in rip_channels:
                     # Process phase data using helper method
@@ -780,7 +947,7 @@ class InterferometerMapper(IDSMapper):
 
         For CO2 channels: Error = median of absolute values before t=0 (pre-shot noise)
         For RIP channels with shot >= 177052: Error from std of 4 measurements
-        For RIP channels with shot < 177052: No error estimate (empty arrays)
+        For RIP channels with shot < 177052: second-difference noise of the single node
 
         Returns:
             Awkward array with shape matching n_e_line.data
@@ -832,28 +999,32 @@ class InterferometerMapper(IDSMapper):
 
         # RIP data (if enabled and available)
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             if rip_channels:
                 for ch in rip_channels:
                     # Process phase data using helper method
                     time_s, phase, phase_error = self._process_rip_phase_data(shot, raw_data, ch)
 
-                    if phase_error is not None:
-                        # Convert phase error to density error
-                        conv = self._get_rip_conversion_factor(ch)
-                        ne_stat_err = phase_error * conv
+                    conv = self._get_rip_conversion_factor(ch)
+                    ne_line = phase * conv
+                    pre_shot = ne_line[time_s < 0]
 
-                        # Also need to get n_e_line data to set invalid points to inf
-                        ne_line = phase * conv
+                    # Spread of the four measurements, or the second-difference noise of the
+                    # single node, in both cases plus the uncertainty of the subtracted offset.
+                    ne_stat_err = phase_error * conv
 
-                        # Set error to inf where data is negative (invalid)
-                        ne_stat_err[ne_line < 0] = np.inf
-                        ne_sys_err = np.zeros_like(ne_line)
-                        ne_sys_err[:] = np.max(medfilt(np.abs(ne_line[time_s < 0]), 5))
-                        errors.append([ne_stat_err, ne_sys_err])
-                    else:
-                        # Old shots (< 177052): no error estimate
-                        errors.append([[],[]])
+                    # Set error to inf where data is negative (invalid)
+                    ne_stat_err[ne_line < 0] = np.inf
+
+                    # ida_lite: "issue with old discharges (175492), wrong calibration of the edge
+                    # channels??". A channel averaging below 1e18 m^-2 is not measuring this
+                    # plasma, so it must not constrain the fit at any time.
+                    if ne_line.mean() < self.RIP_MIN_MEAN_DENSITY:
+                        ne_stat_err[:] = np.inf
+
+                    sys_level = np.max(medfilt(np.abs(pre_shot), 5)) if pre_shot.size else 0.0
+                    ne_sys_err = np.full_like(ne_line, sys_level)
+                    errors.append([ne_stat_err, ne_sys_err])
 
         return ak.Array(errors)
 
@@ -909,7 +1080,7 @@ class InterferometerMapper(IDSMapper):
 
         # RIP validity (if enabled and available)
         if self.include_rip:
-            rip_channels = self._get_rip_channel_names(shot)
+            rip_channels = self._available_rip_channels(shot, raw_data)
             if rip_channels:
                 for ch in rip_channels:
                     # Process phase data using helper method
@@ -922,7 +1093,7 @@ class InterferometerMapper(IDSMapper):
                     # Compute validity based on ne_line values (matching OMAS logic)
                     n_time = len(ne_line)
                     valid = np.zeros(n_time, dtype=int)
-                    if ne_line.mean() < 1e18:
+                    if ne_line.mean() < self.RIP_MIN_MEAN_DENSITY:
                         # Issue with old discharges - wrong calibration
                         valid[:] = -1
                     else:
