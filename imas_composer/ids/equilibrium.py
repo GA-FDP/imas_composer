@@ -895,7 +895,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.bpol_probe.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigmpi", "equilibrium._constraint_time_indices"],
+            # _fwtmp2 is the fallback when SIGMPI is empty, see _uncertainty_from_fit_weight
+            depends_on=["equilibrium._sigmpi", "equilibrium._fwtmp2", "equilibrium._constraint_time_indices"],
             compose=self._compose_bpol_probe_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.bpol_probe.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -1037,7 +1038,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.flux_loop.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigsil", "equilibrium._bcentr", "equilibrium._cpasma_cocos", "equilibrium._constraint_time_indices"],
+            # _fwtsi is the fallback when SIGSIL is empty, see _uncertainty_from_fit_weight
+            depends_on=["equilibrium._sigsil", "equilibrium._fwtsi", "equilibrium._bcentr", "equilibrium._cpasma_cocos", "equilibrium._constraint_time_indices"],
             compose=self._compose_flux_loop_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.flux_loop.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -2796,9 +2798,13 @@ class EquilibriumMapper(IDSMapper):
         sigsil_key = Requirement(f'{self.measurements_node}.SIGSIL', self.resolve_shot(shot), self.efit_tree).as_key()
         error_all_times = raw_data[sigsil_key]
 
-        # Apply time filtering
-        time_indices = self._compose_constraint_time_indices(shot, raw_data)
-        error = error_all_times[time_indices]
+        if isinstance(error_all_times, NoData):
+            # FWTSI is 1 / SIGSIL in the raw MDSplus units, so the COCOS factor below still has to be applied
+            error = self._uncertainty_from_fit_weight(shot, raw_data, "FWTSI")
+        else:
+            # Apply time filtering
+            time_indices = self._compose_constraint_time_indices(shot, raw_data)
+            error = error_all_times[time_indices]
 
         return self._apply_cocos_transform(error, shot, raw_data,
                                            "equilibrium.time_slice.constraints.flux_loop.measured_error_upper", no_sign=True)
@@ -3043,10 +3049,58 @@ class EquilibriumMapper(IDSMapper):
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
         return measured_all_times[time_indices]
 
+    def _uncertainty_from_fit_weight(self, shot: int, raw_data: dict, weight_node: str) -> np.ndarray:
+        """
+        Uncertainty of a constraint recovered from the fitting weight EFIT stored for it.
+
+        EFIT's weight is the inverse of the uncertainty it assumed: FWTMP2 * SIGMPI and FWTSI * SIGSIL are 1.0 on
+        every active entry of shot 200000 (18600 probe and 11400 loop entries, both trees), as FWTPASMA * SIGPASMA
+        is for the plasma current. Shots before roughly 2016 store the weights but leave the SIG* nodes empty, so
+        inverting the weight recovers the uncertainty exactly rather than assuming one.
+
+        A weight of 0 marks a channel EFIT did not fit. It inverts to an infinite uncertainty, which is the exact
+        statement that the channel carries no information, and is what a consumer that divides by the uncertainty
+        needs; the alternative, a division by zero, would be a NaN or a warning.
+
+        Args:
+            shot: Shot number.
+            raw_data: Fetched requirements, keyed by Requirement.as_key().
+            weight_node: MEASUREMENTS node of the fitting weight, e.g. "FWTMP2".
+
+        Returns:
+            Uncertainty per slice and channel, in the raw MDSplus units of the weight's own quantity, before any
+            COCOS transform the caller applies.
+
+        Raises:
+            ValueError: If the weight is not available either, so nothing can be recovered.
+        """
+        weight_key = Requirement(f'{self.measurements_node}.{weight_node}', self.resolve_shot(shot),
+                                 self.efit_tree).as_key()
+        weight_all_times = raw_data[weight_key]
+        if isinstance(weight_all_times, NoData):
+            raise ValueError(
+                f"Shot {shot}: neither the uncertainty of this constraint nor {self.measurements_node}."
+                f"{weight_node}, the fitting weight it could be recovered from, is available in "
+                f"{self.efit_tree}."
+            )
+        time_indices = self._compose_constraint_time_indices(shot, raw_data)
+        weight = np.asarray(weight_all_times, dtype=float)[time_indices]
+        fitted = weight > 0
+        # The second where keeps the unselected branch away from a division by zero
+        return np.where(fitted, 1.0 / np.where(fitted, weight, 1.0), np.inf)
+
     def _compose_bpol_probe_measured_error_upper(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose bpol probe measured error with time filtering."""
+        """
+        Compose bpol probe measured error with time filtering.
+
+        Recovered from FWTMP2 when SIGMPI is empty, which it is for shots before roughly 2016; see
+        _uncertainty_from_fit_weight. No COCOS transform: the probe uncertainty needs none, as SIGMPI itself gets
+        none.
+        """
         sigmpi_key = Requirement(f'{self.measurements_node}.SIGMPI', self.resolve_shot(shot), self.efit_tree).as_key()
         error_all_times = raw_data[sigmpi_key]
+        if isinstance(error_all_times, NoData):
+            return self._uncertainty_from_fit_weight(shot, raw_data, "FWTMP2")
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
         return error_all_times[time_indices]
 
