@@ -139,6 +139,14 @@ class EquilibriumMapper(IDSMapper):
     # Bt/Ip-identified COCOS used for the rest of the equilibrium IDS.
     CONSTRAINTS_SOURCE_COCOS = 7
 
+    # Relative uncertainty of the Ip constraint assumed when EFIT stored none for this shot. Shots before roughly
+    # 2016 (163303 is the reference case) have an empty SIGPASMA/FWTPASMA/CHIPASMA in both EFIT01 and EFIT02, while
+    # PLASMA and CPASMA are written as usual. On a shot that does have them (200000), SIGPASMA is 3.0% of |CPASMA|
+    # in both trees over every slice (EFIT02 2.990-3.035%, EFIT01 2.804-3.095%, the low end only in the ramp-up
+    # slices below 0.5 MA), and FWTPASMA is exactly 1 / SIGPASMA. The fallback reproduces that pair, so a consumer
+    # that divides by the weight gets EFIT's own uncertainty rather than a sentinel it has to recognise.
+    IP_FALLBACK_RELATIVE_UNCERTAINTY = 0.03
+
     def __init__(self, efit_tree: str = 'EFIT01', efit_run_id: Optional[str] = None, **kwargs):
         """
         Initialize Equilibrium mapper.
@@ -800,7 +808,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.ip.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigpasma", "equilibrium._constraint_time_indices"],
+            # _plasma is the fallback when SIGPASMA is empty, see IP_FALLBACK_RELATIVE_UNCERTAINTY
+            depends_on=["equilibrium._sigpasma", "equilibrium._plasma", "equilibrium._constraint_time_indices"],
             compose=self._compose_ip_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.ip.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -814,7 +823,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.ip.weight"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._fwtpasma", "equilibrium._constraint_time_indices"],
+            # _plasma is the fallback when FWTPASMA is empty, see IP_FALLBACK_RELATIVE_UNCERTAINTY
+            depends_on=["equilibrium._fwtpasma", "equilibrium._plasma", "equilibrium._constraint_time_indices"],
             compose=self._compose_ip_weight,
             ids_path="equilibrium.time_slice.constraints.ip.weight",
             docs_file=self.DOCS_PATH
@@ -2890,17 +2900,69 @@ class EquilibriumMapper(IDSMapper):
 
     # Simple constraint compose functions with time filtering (converted from lambdas)
 
+    def _compose_ip_fallback_uncertainty(self, shot: int, raw_data: dict) -> np.ndarray:
+        """
+        Uncertainty of the Ip constraint assumed when EFIT stored none for this shot.
+
+        IP_FALLBACK_RELATIVE_UNCERTAINTY times the absolute measured plasma current, per time slice. The absolute
+        value makes it independent of the sign convention, so no COCOS transform is needed: the uncertainty of a
+        quantity is positive in every COCOS.
+
+        Args:
+            shot: Shot number.
+            raw_data: Fetched requirements, keyed by Requirement.as_key().
+
+        Returns:
+            Uncertainty of the Ip constraint, one value per GTIME slice [A].
+
+        Raises:
+            ValueError: If the measured plasma current is not available either, so no fallback can be formed.
+        """
+        plasma_key = Requirement(f'{self.measurements_node}.PLASMA', self.resolve_shot(shot), self.efit_tree).as_key()
+        ip_all_times = raw_data[plasma_key]
+        if isinstance(ip_all_times, NoData):
+            raise ValueError(
+                f"Shot {shot}: {self.measurements_node}.SIGPASMA/FWTPASMA are empty and "
+                f"{self.measurements_node}.PLASMA is empty as well, so the "
+                f"{self.IP_FALLBACK_RELATIVE_UNCERTAINTY:.1%} fallback uncertainty of the Ip constraint cannot be "
+                f"formed. This shot has no Ip constraint in {self.efit_tree} at all."
+            )
+        time_indices = self._compose_constraint_time_indices(shot, raw_data)
+        uncertainty = self.IP_FALLBACK_RELATIVE_UNCERTAINTY * np.abs(ip_all_times[time_indices])
+        if not np.all(uncertainty > 0):
+            raise ValueError(
+                f"Shot {shot}: the fallback uncertainty of the Ip constraint is not positive in "
+                f"{np.count_nonzero(~(uncertainty > 0))} of {uncertainty.size} slices, because "
+                f"{self.measurements_node}.PLASMA is zero or not finite there. Its weight would be infinite."
+            )
+        return uncertainty
+
     def _compose_ip_measured_error_upper(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose IP measured error with time filtering."""
+        """
+        Compose IP measured error with time filtering.
+
+        Falls back to IP_FALLBACK_RELATIVE_UNCERTAINTY of |PLASMA| when SIGPASMA is empty, which it is for shots
+        before roughly 2016.
+        """
         sigpasma_key = Requirement(f'{self.measurements_node}.SIGPASMA', self.resolve_shot(shot), self.efit_tree).as_key()
         error_all_times = raw_data[sigpasma_key]
+        if isinstance(error_all_times, NoData):
+            return self._compose_ip_fallback_uncertainty(shot, raw_data)
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
         return error_all_times[time_indices]
 
     def _compose_ip_weight(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose IP weight with time filtering."""
+        """
+        Compose IP weight with time filtering.
+
+        The weight EFIT stores is the inverse of the uncertainty it assumed, FWTPASMA == 1 / SIGPASMA exactly
+        (verified on shot 200000, both trees, every slice). When FWTPASMA is empty, which it is for shots before
+        roughly 2016, the fallback keeps that identity against the fallback uncertainty.
+        """
         fwtpasma_key = Requirement(f'{self.measurements_node}.FWTPASMA', self.resolve_shot(shot), self.efit_tree).as_key()
         weight_all_times = raw_data[fwtpasma_key]
+        if isinstance(weight_all_times, NoData):
+            return 1.0 / self._compose_ip_fallback_uncertainty(shot, raw_data)
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
         return weight_all_times[time_indices]
 
