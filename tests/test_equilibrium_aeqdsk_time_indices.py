@@ -71,6 +71,10 @@ def make_raw_data(mapper, gtime, atime):
         key(mapper.aeqdsk_node, "ATIME"): np.asarray(atime, dtype=float),
         key(mapper.geqdsk_node, "BCENTR"): np.full(len(gtime), -2.0),
         key(mapper.geqdsk_node, "CPASMA"): np.full(len(gtime), 1e6),
+        # The X-point fields drop a slot that sits within EquilibriumMapper.X_POINT_AXIS_TOLERANCE of the magnetic
+        # axis; put the axis far from the synthetic X-points so that this test sees every slot.
+        key(mapper.geqdsk_node, "RMAXIS"): np.full(len(gtime), 100.0),
+        key(mapper.geqdsk_node, "ZMAXIS"): np.full(len(gtime), 100.0),
     }
     for offset, name in enumerate(AEQDSK_NODES):
         raw_data[key(mapper.aeqdsk_node, name)] = 1.0 + np.arange(n_atime) + 10 * offset

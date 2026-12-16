@@ -155,6 +155,17 @@ class EquilibriumMapper(IDSMapper):
     # Bt/Ip-identified COCOS used for the rest of the equilibrium IDS.
     CONSTRAINTS_SOURCE_COCOS = 7
 
+    # EFIT's padding of an X-point slot it did not fill: R = 0 and Z = -9.99 m, both far outside the vessel.
+    X_POINT_PADDING_R = 0.0
+    X_POINT_PADDING_Z = -9.99
+    # An X-point this close to the magnetic axis is not an X-point, it is EFIT writing the magnetic axis into an
+    # X-point slot instead of its own padding. No R > 0 test catches that, because RMAXIS is an ordinary positive
+    # major radius. Seen on shot 163303 at 4800 ms in EFIT01 and at 960 ms in EFIT02, where (RXPT2, ZXPT2) is the
+    # magnetic axis bit for bit in EFIT01 and to one float32 ulp in R in EFIT02 (the a-file and the g-file round
+    # the same number differently). A real X-point is of order 1 m from the axis, so the tolerance only has to beat
+    # that rounding; 5 cm does it with a wide margin and is still far below any real separation.
+    X_POINT_AXIS_TOLERANCE = 0.05
+
     def __init__(self, efit_tree: str = 'EFIT01', efit_run_id: Optional[str] = None, **kwargs):
         """
         Initialize Equilibrium mapper.
@@ -455,7 +466,9 @@ class EquilibriumMapper(IDSMapper):
 
         self.specs["equilibrium.time_slice.boundary.x_point.r"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._rxpt1", "equilibrium._rxpt2", "equilibrium._aeqdsk_time_indices"],
+            # _zxpt* and the magnetic axis are needed to mask R and Z alike, see _xpoint_columns
+            depends_on=["equilibrium._rxpt1", "equilibrium._rxpt2", "equilibrium._zxpt1", "equilibrium._zxpt2",
+                        "equilibrium._rmaxis", "equilibrium._zmaxis", "equilibrium._aeqdsk_time_indices"],
             compose=self._compose_xpoint_r,
             ids_path="equilibrium.time_slice.boundary.x_point.r",
             docs_file=self.DOCS_PATH
@@ -464,7 +477,8 @@ class EquilibriumMapper(IDSMapper):
         self.specs["equilibrium.time_slice.boundary.x_point.z"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=["equilibrium._rxpt1", "equilibrium._rxpt2",
-                        "equilibrium._zxpt1", "equilibrium._zxpt2", "equilibrium._aeqdsk_time_indices"],
+                        "equilibrium._zxpt1", "equilibrium._zxpt2",
+                        "equilibrium._rmaxis", "equilibrium._zmaxis", "equilibrium._aeqdsk_time_indices"],
             compose=self._compose_xpoint_z,
             ids_path="equilibrium.time_slice.boundary.x_point.z",
             docs_file=self.DOCS_PATH
@@ -490,7 +504,9 @@ class EquilibriumMapper(IDSMapper):
         # Boundary separatrix x_points (same as boundary.x_point for EFIT)
         self.specs["equilibrium.time_slice.boundary_separatrix.x_point.r"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._rxpt1", "equilibrium._rxpt2", "equilibrium._aeqdsk_time_indices"],
+            # _zxpt* and the magnetic axis are needed to mask R and Z alike, see _xpoint_columns
+            depends_on=["equilibrium._rxpt1", "equilibrium._rxpt2", "equilibrium._zxpt1", "equilibrium._zxpt2",
+                        "equilibrium._rmaxis", "equilibrium._zmaxis", "equilibrium._aeqdsk_time_indices"],
             compose=self._compose_xpoint_r,
             ids_path="equilibrium.time_slice.boundary_separatrix.x_point.r",
             docs_file=self.DOCS_PATH
@@ -499,7 +515,8 @@ class EquilibriumMapper(IDSMapper):
         self.specs["equilibrium.time_slice.boundary_separatrix.x_point.z"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=["equilibrium._zxpt1", "equilibrium._zxpt2",
-                        "equilibrium._rxpt1", "equilibrium._rxpt2", "equilibrium._aeqdsk_time_indices"],
+                        "equilibrium._rxpt1", "equilibrium._rxpt2",
+                        "equilibrium._rmaxis", "equilibrium._zmaxis", "equilibrium._aeqdsk_time_indices"],
             compose=self._compose_xpoint_z,
             ids_path="equilibrium.time_slice.boundary_separatrix.x_point.z",
             docs_file=self.DOCS_PATH
@@ -2397,61 +2414,83 @@ class EquilibriumMapper(IDSMapper):
         mask = ~np.isclose(rbbbs, 0)
         return filter_padding(zbbbs, mask)
 
+    def _xpoint_columns(self, shot: int, raw_data: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        X-point R and Z on GTIME, with EFIT's padding and its degenerate entries marked as padding.
+
+        Both X-point slots are stacked into (n_time, 2) columns and put on the equilibrium time base. Two kinds of
+        entry are not X-points and are overwritten with EFIT's own padding, X_POINT_PADDING_R and
+        X_POINT_PADDING_Z, so that a single mask removes them from R and Z alike:
+
+        - the slot EFIT did not fill, which it pads with R = 0 and Z = -9.99 m;
+        - a slot holding the magnetic axis rather than an X-point, within X_POINT_AXIS_TOLERANCE of (RMAXIS,
+          ZMAXIS). EFIT emits this instead of its padding on occasional slices, and R > 0 cannot tell it from a
+          real X-point. Left in, it reaches a consumer as a second X-point on whichever side of the axis rounding
+          puts it, which is how it was found: IDA's identify_x_points refused shot 163303 at 960 ms in EFIT02
+          because the axis-valued slot and the real lower X-point were both below the magnetic axis.
+
+        R and Z must be masked identically, otherwise a slice ends up with a different number of R than Z and the
+        pairs no longer line up.
+
+        Args:
+            shot: Shot number.
+            raw_data: Fetched requirements, keyed by Requirement.as_key().
+
+        Returns:
+            xpoints_r, xpoints_z: (n_time, 2) R and Z [m] on GTIME, padded entries set to the padding constants.
+            mask: (n_time, 2) True where the entry is a real X-point.
+        """
+        def column_stack(node_1: str, node_2: str) -> np.ndarray:
+            values = [raw_data[Requirement(f'{self.aeqdsk_node}.{node}', self.resolve_shot(shot),
+                                           self.efit_tree).as_key()] for node in (node_1, node_2)]
+            return np.column_stack(values)
+
+        # Slices without an a-file get index -1; they are masked out below rather than read from the last row
+        indices = self._compose_aeqdsk_time_indices(shot, raw_data)
+        xpoints_r = column_stack("RXPT1", "RXPT2")[indices].astype(float, copy=True)
+        xpoints_z = column_stack("ZXPT1", "ZXPT2")[indices].astype(float, copy=True)
+
+        axis_r = np.asarray(raw_data[Requirement(f'{self.geqdsk_node}.RMAXIS', self.resolve_shot(shot),
+                                                 self.efit_tree).as_key()], dtype=float)
+        axis_z = np.asarray(raw_data[Requirement(f'{self.geqdsk_node}.ZMAXIS', self.resolve_shot(shot),
+                                                 self.efit_tree).as_key()], dtype=float)
+        if not len(axis_r) == len(axis_z) == len(xpoints_r):
+            raise ValueError(
+                f"Shot {shot}: {len(xpoints_r)} slices of X-points but {len(axis_r)} of RMAXIS and {len(axis_z)} "
+                f"of ZMAXIS. The magnetic axis is not on the equilibrium time base, so an X-point cannot be "
+                f"compared with the axis of its own slice."
+            )
+        on_axis = np.hypot(xpoints_r - axis_r[:, None], xpoints_z - axis_z[:, None]) < self.X_POINT_AXIS_TOLERANCE
+        xpoints_r[on_axis] = self.X_POINT_PADDING_R
+        xpoints_z[on_axis] = self.X_POINT_PADDING_Z
+
+        mask = (xpoints_r > 0) & (indices >= 0)[:, None]
+        return xpoints_r, xpoints_z, mask
+
     def _compose_xpoint_r(self, shot: int, raw_data: dict) -> ak.Array:
         """
         Compose X-point R coordinates (both X-points).
 
-        Removes 0-padded X-points. Result can have 0, 1, or 2 X-points per time.
+        Removes padded X-points and entries that hold the magnetic axis rather than an X-point, see
+        _xpoint_columns. Result can have 0, 1, or 2 X-points per time.
 
         Returns:
             Ragged awkward array (n_time, var) where each time slice has 0-2 X-points
         """
-        rxpt1_key = Requirement(f'{self.aeqdsk_node}.RXPT1', self.resolve_shot(shot), self.efit_tree).as_key()
-        rxpt2_key = Requirement(f'{self.aeqdsk_node}.RXPT2', self.resolve_shot(shot), self.efit_tree).as_key()
-
-        rxpt1 = raw_data[rxpt1_key]
-        rxpt2 = raw_data[rxpt2_key]
-
-        # Stack into (n_time, 2) array on GTIME, slices without an a-file (index -1) have no X-points
-        indices = self._compose_aeqdsk_time_indices(shot, raw_data)
-        xpoints = np.column_stack([rxpt1, rxpt2])[indices]
-
-        # Filter out padding (where X-point R==0)
-        mask = (xpoints > 0) & (indices >= 0)[:, None]
-        return filter_padding(xpoints, mask)
+        xpoints_r, _xpoints_z, mask = self._xpoint_columns(shot, raw_data)
+        return filter_padding(xpoints_r, mask)
 
     def _compose_xpoint_z(self, shot: int, raw_data: dict) -> ak.Array:
         """
         Compose X-point Z coordinates (both X-points).
 
-        X-points are never at Z=0 (physics constraint: X-points form at top/bottom,
-        never at midplane). DIII-D Z range: ~-1.2 to ~1.2 m, X-points typically
-        at Z ≈ ±0.3 to ±1.0 m. Therefore Z==0 directly indicates padding.
+        Padding and entries that hold the magnetic axis rather than an X-point are removed, see _xpoint_columns.
+        Masked identically to the R coordinate, so that the two line up slice by slice.
 
         Returns:
             Ragged awkward array (n_time, var) where each time slice has 0-2 X-points
         """
-        zxpt1_key = Requirement(f'{self.aeqdsk_node}.ZXPT1', self.resolve_shot(shot),
-                                 self.efit_tree).as_key()
-        zxpt2_key = Requirement(f'{self.aeqdsk_node}.ZXPT2', self.resolve_shot(shot), 
-                                self.efit_tree).as_key()
-        rxpt1_key = Requirement(f'{self.aeqdsk_node}.RXPT1', self.resolve_shot(shot), 
-                                self.efit_tree).as_key()
-        rxpt2_key = Requirement(f'{self.aeqdsk_node}.RXPT2', self.resolve_shot(shot),
-                                self.efit_tree).as_key()
-
-        rxpt1 = raw_data[rxpt1_key]
-        rxpt2 = raw_data[rxpt2_key]
-
-        zxpt1 = raw_data[zxpt1_key]
-        zxpt2 = raw_data[zxpt2_key]
-
-        # Stack Z coordinates on GTIME, slices without an a-file (index -1) have no X-points
-        indices = self._compose_aeqdsk_time_indices(shot, raw_data)
-        xpoints_r = np.column_stack([rxpt1, rxpt2])[indices]
-        xpoints_z = np.column_stack([zxpt1, zxpt2])[indices]
-
-        mask = (xpoints_r > 0) & (indices >= 0)[:, None]
+        _xpoints_r, xpoints_z, mask = self._xpoint_columns(shot, raw_data)
         return filter_padding(xpoints_z, mask)
 
     def _compose_geometric_axis_r(self, shot: int, raw_data: dict) -> np.ndarray:
