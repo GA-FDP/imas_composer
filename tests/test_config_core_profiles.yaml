@@ -15,6 +15,9 @@ skip_fields:
     ZIPFIT: "OMAS does not map grid.psi for ZIPFIT; covered by tests/test_zipfit_grid_axes.py"
   core_profiles.profiles_1d.grid.rho_pol_norm:
     ZIPFIT: "OMAS does not map grid.rho_pol_norm for ZIPFIT; covered by tests/test_zipfit_grid_axes.py"
+  # OMAS takes the fast-ion pressure from OMFIT_PROFS only; for ZIPFIT it comes from ONETWO's AOT tree
+  core_profiles.profiles_1d.pressure_ion_non_thermal:
+    ZIPFIT: "OMAS does not map ONETWO's beam pressure; covered by tests/test_zipfit_beam_pressure.py"
 
 # Requirement validation settings
 requirement_validation:
