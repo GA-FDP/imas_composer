@@ -30,6 +30,10 @@ XRSP_FILL_THRESHOLD = 1e30
 KTIME_TOLERANCE = 1e-3
 # an a-file belongs to the equilibrium slice at the same time (ATIME and GTIME in ms, spaced by >= 20 ms)
 ATIME_TOLERANCE = 0.1
+# EFIT's plasma-current uncertainty relative to |PLASMA|, for trees that store neither SIGPASMA nor FWTPASMA
+# (e.g. EFIT01 of shot 172307). Shot 200000 stores SIGPASMA / |PLASMA| == 0.03 to 4 digits in EFIT01 and EFIT02,
+# with FWTPASMA == 1 / SIGPASMA.
+EFIT_IP_RELATIVE_UNCERTAINTY = 0.03
 
 
 def filter_padding(arr: np.ndarray, mask: np.ndarray) -> ak.Array:
@@ -800,7 +804,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.ip.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigpasma", "equilibrium._constraint_time_indices"],
+            depends_on=["equilibrium._sigpasma", "equilibrium._fwtpasma", "equilibrium._plasma",
+                        "equilibrium._constraint_time_indices"],
             compose=self._compose_ip_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.ip.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -814,7 +819,8 @@ class EquilibriumMapper(IDSMapper):
         )
         self.specs["equilibrium.time_slice.constraints.ip.weight"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._fwtpasma", "equilibrium._constraint_time_indices"],
+            depends_on=["equilibrium._fwtpasma", "equilibrium._sigpasma", "equilibrium._plasma",
+                        "equilibrium._constraint_time_indices"],
             compose=self._compose_ip_weight,
             ids_path="equilibrium.time_slice.constraints.ip.weight",
             docs_file=self.DOCS_PATH
@@ -2890,17 +2896,62 @@ class EquilibriumMapper(IDSMapper):
 
     # Simple constraint compose functions with time filtering (converted from lambdas)
 
+    def _ip_sigma_and_weight_all_times(self, shot: int, raw_data: dict) -> tuple[np.ndarray, np.ndarray]:
+        """
+        EFIT's plasma-current uncertainty SIGPASMA [A] and fitting weight FWTPASMA [1/A] on MTIME.
+
+        Some trees store only one of the two, or neither (EFIT01 of shot 172307). A missing one is derived from
+        the other, as FWTPASMA == 1 / SIGPASMA; with both missing, SIGPASMA is taken as
+        EFIT_IP_RELATIVE_UNCERTAINTY * |PLASMA|, the value EFIT assumes.
+
+        Parameters
+        ----------
+        shot : int
+            Shot number.
+        raw_data : dict
+            Fetched requirements; a missing node is stored as NoData.
+
+        Returns
+        -------
+        sigma : np.ndarray
+            (n_mtimes,) uncertainty of the measured plasma current [A].
+        weight : np.ndarray
+            (n_mtimes,) fitting weight [1/A]; 0 where EFIT did not fit Ip, so sigma is inf there.
+
+        Raises
+        ------
+        NoData
+            If SIGPASMA, FWTPASMA and PLASMA are all missing.
+        """
+        node_shot = self.resolve_shot(shot)
+        sigma = raw_data[Requirement(f'{self.measurements_node}.SIGPASMA', node_shot, self.efit_tree).as_key()]
+        weight = raw_data[Requirement(f'{self.measurements_node}.FWTPASMA', node_shot, self.efit_tree).as_key()]
+        has_sigma, has_weight = not isinstance(sigma, NoData), not isinstance(weight, NoData)
+
+        if not has_sigma and not has_weight:
+            ip = raw_data[Requirement(f'{self.measurements_node}.PLASMA', node_shot, self.efit_tree).as_key()]
+            if isinstance(ip, NoData):
+                raise ip
+            sigma = EFIT_IP_RELATIVE_UNCERTAINTY * np.abs(np.asarray(ip, dtype=float))
+            has_sigma = True
+
+        # 1 / 0 is the intended inf: a zero weight marks an Ip EFIT did not fit, and a zero sigma does not occur
+        with np.errstate(divide='ignore'):
+            if not has_weight:
+                weight = 1.0 / np.asarray(sigma, dtype=float)
+            if not has_sigma:
+                sigma = 1.0 / np.asarray(weight, dtype=float)
+        return np.asarray(sigma), np.asarray(weight)
+
     def _compose_ip_measured_error_upper(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose IP measured error with time filtering."""
-        sigpasma_key = Requirement(f'{self.measurements_node}.SIGPASMA', self.resolve_shot(shot), self.efit_tree).as_key()
-        error_all_times = raw_data[sigpasma_key]
+        """Compose IP measured error SIGPASMA [A] with time filtering, see _ip_sigma_and_weight_all_times."""
+        sigma_all_times, _ = self._ip_sigma_and_weight_all_times(shot, raw_data)
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
-        return error_all_times[time_indices]
+        return sigma_all_times[time_indices]
 
     def _compose_ip_weight(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose IP weight with time filtering."""
-        fwtpasma_key = Requirement(f'{self.measurements_node}.FWTPASMA', self.resolve_shot(shot), self.efit_tree).as_key()
-        weight_all_times = raw_data[fwtpasma_key]
+        """Compose IP weight FWTPASMA [1/A] with time filtering, see _ip_sigma_and_weight_all_times."""
+        _, weight_all_times = self._ip_sigma_and_weight_all_times(shot, raw_data)
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
         return weight_all_times[time_indices]
 
