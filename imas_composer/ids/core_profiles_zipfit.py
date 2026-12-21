@@ -24,6 +24,10 @@ class CoreProfilesZipfitMapper(IDSMapper):
     # Maximum time difference (seconds) to consider a ZIPFIT time as matching a GTIME point
     _TIME_MATCH_TOL = 1e-3
 
+    # ONETWO's automated analysis (the source of the fast-ion pressure) that belongs to each ZIPFIT tree: AOTnn runs on
+    # EFITnn and the ZIPFITnn profiles (AOT01's POL_FLUX has EFIT01's axis and boundary flux, AOT02's EFIT02's).
+    ONETWO_TREES = {'ZIPFIT01': 'AOT01', 'ZIPFIT02': 'AOT02'}
+
     def __init__(self, zipfit_tree: str = 'ZIPFIT01', **kwargs):
         """
         Initialize CoreProfilesZIPFITMapper.
@@ -39,9 +43,12 @@ class CoreProfilesZipfitMapper(IDSMapper):
         # GTIME — psi data and time base must come from the same tree.
         self.efit_tree = 'EFIT01'
         self._geqdsk_node = f'\\{self.efit_tree}::TOP.RESULTS.GEQDSK'
-        # ONETWO's automated analysis of the shot, the source of the fast-ion pressure. AOT01 runs on EFIT01 (its
-        # POL_FLUX has EFIT01's axis and boundary flux) and on the ZIPFIT01 time base; AOT02 runs on EFIT02.
-        self.onetwo_tree = 'AOT01'
+        if zipfit_tree not in self.ONETWO_TREES:
+            raise ValueError(
+                f"No ONETWO analysis tree is known for the ZIPFIT tree '{zipfit_tree}'; "
+                f"expected one of {sorted(self.ONETWO_TREES)}"
+            )
+        self.onetwo_tree = self.ONETWO_TREES[zipfit_tree]
         self.cocos = COCOSTransform()
         self._cocos_cache: Dict[int, int] = {}  # shot -> source COCOS
 
@@ -351,7 +358,7 @@ class CoreProfilesZipfitMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        # Fast-ion pressure from ONETWO (AOT01): the beam pressure, its time base [ms] and its rho_tor_norm axis
+        # Fast-ion pressure from ONETWO (onetwo_tree): the beam pressure, its time base [ms] and its rho_tor_norm axis
         for name, node in (
             ('_onetwo_beam_pressure', '\\TOP.EQU:PRESS_BEAM'),
             ('_onetwo_time', '\\TOP:GOOD_TIMES'),
@@ -706,18 +713,19 @@ class CoreProfilesZipfitMapper(IDSMapper):
 
     def _compose_pressure_ion_non_thermal(self, shot: int, raw_data: Dict[str, Any]) -> ak.Array:
         """
-        Compose pressure_ion_non_thermal (Pa) from ONETWO's beam pressure in AOT01.
+        Compose pressure_ion_non_thermal (Pa) from ONETWO's beam pressure in the
+        AOT tree of the ZIPFIT tree (ONETWO_TREES).
 
         PRESS_BEAM is ONETWO's isotropic beam-ion pressure (2/3 of the beam energy
-        density) in J/m^3 = Pa, on its own rho_tor_norm axis EQU:RHO. AOT01 runs on
-        EFIT01, the equilibrium of the ZIPFIT grid, so the profile is interpolated
-        in rho_tor_norm onto the ZIPFIT rho axis without a change of coordinate.
-        GTIME points AOT01 did not analyse (GOOD_TIMES farther than _TIME_MATCH_TOL)
-        are empty, like the other ZIPFIT profiles.
+        density) in J/m^3 = Pa, on its own rho_tor_norm axis EQU:RHO. AOTnn runs on
+        EFITnn and the ZIPFITnn profiles, so the profile is interpolated in
+        rho_tor_norm onto the ZIPFIT rho axis without a change of coordinate.
+        GTIME points the AOT tree did not analyse (GOOD_TIMES farther than
+        _TIME_MATCH_TOL) are empty, like the other ZIPFIT profiles.
 
         Returns:
             ak.Array of shape (n_gtime,), each entry of length n_rho or empty; the
-            NoData of AOT01 if the shot has no ONETWO analysis.
+            NoData of the AOT tree if the shot has no ONETWO analysis.
         """
         pressure = raw_data[Requirement('\\TOP.EQU:PRESS_BEAM', shot, self.onetwo_tree).as_key()]
         onetwo_time = raw_data[Requirement('\\TOP:GOOD_TIMES', shot, self.onetwo_tree).as_key()]
