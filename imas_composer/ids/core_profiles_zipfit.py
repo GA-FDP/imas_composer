@@ -10,7 +10,7 @@ import numpy as np
 import awkward as ak
 from scipy.interpolate import interp1d, PchipInterpolator
 
-from ..core import RequirementStage, Requirement, IDSEntrySpec
+from ..core import RequirementStage, Requirement, IDSEntrySpec, NoData
 from ..cocos import COCOSTransform, apply_cocos_transform
 from .base import IDSMapper
 
@@ -39,6 +39,9 @@ class CoreProfilesZipfitMapper(IDSMapper):
         # GTIME — psi data and time base must come from the same tree.
         self.efit_tree = 'EFIT01'
         self._geqdsk_node = f'\\{self.efit_tree}::TOP.RESULTS.GEQDSK'
+        # ONETWO's automated analysis of the shot, the source of the fast-ion pressure. AOT01 runs on EFIT01 (its
+        # POL_FLUX has EFIT01's axis and boundary flux) and on the ZIPFIT01 time base; AOT02 runs on EFIT02.
+        self.onetwo_tree = 'AOT01'
         self.cocos = COCOSTransform()
         self._cocos_cache: Dict[int, int] = {}  # shot -> source COCOS
 
@@ -345,6 +348,33 @@ class CoreProfilesZipfitMapper(IDSMapper):
             ],
             compose=self._compose_all_ion_rotation,
             ids_path="core_profiles.profiles_1d.ion.rotation_frequency_tor",
+            docs_file=self.DOCS_PATH
+        )
+
+        # Fast-ion pressure from ONETWO (AOT01): the beam pressure, its time base [ms] and its rho_tor_norm axis
+        for name, node in (
+            ('_onetwo_beam_pressure', '\\TOP.EQU:PRESS_BEAM'),
+            ('_onetwo_time', '\\TOP:GOOD_TIMES'),
+            ('_onetwo_rho', '\\TOP.EQU:RHO'),
+        ):
+            self.specs[f"core_profiles.profiles_1d.{name}"] = IDSEntrySpec(
+                stage=RequirementStage.DIRECT,
+                static_requirements=[Requirement(node, 0, self.onetwo_tree)],
+                ids_path=f"core_profiles.profiles_1d.{name}",
+                docs_file=self.DOCS_PATH
+            )
+
+        self.specs["core_profiles.profiles_1d.pressure_ion_non_thermal"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[
+                "core_profiles._gtime",
+                "core_profiles.profiles_1d._density_rho",
+                "core_profiles.profiles_1d._onetwo_beam_pressure",
+                "core_profiles.profiles_1d._onetwo_time",
+                "core_profiles.profiles_1d._onetwo_rho",
+            ],
+            compose=self._compose_pressure_ion_non_thermal,
+            ids_path="core_profiles.profiles_1d.pressure_ion_non_thermal",
             docs_file=self.DOCS_PATH
         )
 
@@ -673,6 +703,47 @@ class CoreProfilesZipfitMapper(IDSMapper):
             psi, bcentr, cpasma, "core_profiles.profiles_1d.grid.psi",
             cocos=self.cocos, cache=self._cocos_cache, cache_key=shot,
         ))
+
+    def _compose_pressure_ion_non_thermal(self, shot: int, raw_data: Dict[str, Any]) -> ak.Array:
+        """
+        Compose pressure_ion_non_thermal (Pa) from ONETWO's beam pressure in AOT01.
+
+        PRESS_BEAM is ONETWO's isotropic beam-ion pressure (2/3 of the beam energy
+        density) in J/m^3 = Pa, on its own rho_tor_norm axis EQU:RHO. AOT01 runs on
+        EFIT01, the equilibrium of the ZIPFIT grid, so the profile is interpolated
+        in rho_tor_norm onto the ZIPFIT rho axis without a change of coordinate.
+        GTIME points AOT01 did not analyse (GOOD_TIMES farther than _TIME_MATCH_TOL)
+        are empty, like the other ZIPFIT profiles.
+
+        Returns:
+            ak.Array of shape (n_gtime,), each entry of length n_rho or empty; the
+            NoData of AOT01 if the shot has no ONETWO analysis.
+        """
+        pressure = raw_data[Requirement('\\TOP.EQU:PRESS_BEAM', shot, self.onetwo_tree).as_key()]
+        onetwo_time = raw_data[Requirement('\\TOP:GOOD_TIMES', shot, self.onetwo_tree).as_key()]
+        onetwo_rho = raw_data[Requirement('\\TOP.EQU:RHO', shot, self.onetwo_tree).as_key()]
+        for value in (pressure, onetwo_time, onetwo_rho):
+            if isinstance(value, NoData):
+                return value
+
+        onetwo_time = np.asarray(onetwo_time, dtype=float) * 1e-3  # ms -> s
+        onetwo_rho = np.asarray(onetwo_rho, dtype=float)
+        pressure = np.asarray(pressure, dtype=float)
+        assert pressure.shape == (len(onetwo_rho), len(onetwo_time)), (
+            f"{self.onetwo_tree} PRESS_BEAM of shot {shot} has the shape {pressure.shape}, expected (rho, time) = "
+            f"({len(onetwo_rho)}, {len(onetwo_time)}) from EQU:RHO and GOOD_TIMES"
+        )
+        assert np.all(np.diff(onetwo_rho) > 0), (
+            f"{self.onetwo_tree} EQU:RHO of shot {shot} is not strictly increasing"
+        )
+
+        rho = self._zipfit_rho_grid(shot, raw_data)
+        gtime = self._get_unified_time(shot, raw_data)
+        indices = self._get_signal_indices_for_gtime(gtime, onetwo_time)
+        return ak.Array([
+            np.interp(rho, onetwo_rho, pressure[:, index]) if index >= 0 else np.array([])
+            for index in indices
+        ])
 
     def _compose_density_thermal(self, shot: int, raw_data: Dict[str, Any]) -> ak.Array:
         """
