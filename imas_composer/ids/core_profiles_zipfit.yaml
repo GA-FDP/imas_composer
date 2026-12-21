@@ -46,3 +46,8 @@ fields:
   - profiles_1d.ion.label
   - profiles_1d.ion.element.z_n
   - profiles_1d.ion.element.a
+
+  # Fast-ion pressure: ONETWO's isotropic beam pressure from the automated
+  # analysis tree AOT01, which runs on EFIT01 and ZIPFIT01. Empty at the GTIME
+  # points AOT01 did not analyse.
+  - profiles_1d.pressure_ion_non_thermal
