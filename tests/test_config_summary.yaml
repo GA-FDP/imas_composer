@@ -5,10 +5,22 @@
 # quantity in OMAS (computed from stored energy and power balance) rather
 # than read directly from MDSplus.  The composition tests in
 # test_summary_composition.py verify the values directly instead.
+#
+# power_radiated_inside_lcfs is the one field OMAS does map, but from a different
+# node (\BOLOM::PRAD_TOT, the total including the divertor legs) than the 1-D
+# bolometer inversion's core channel used here, so the two are not expected to agree.
 skip_fields:
   description: "Simple string from shot summary. No mapping involved."
   global_quantities.tau_energy.value: "summary IDS is derived in OMAS, not read from MDSplus"
   global_quantities.tau_energy.time: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.power_ohm.value: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.power_ohm.time: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.power_radiated_inside_lcfs.value: "OMAS maps PRAD_TOT (total), not the inversion's core channel"
+  global_quantities.power_radiated_inside_lcfs.time: "OMAS maps PRAD_TOT (total), not the inversion's core channel"
+  heating_current_drive.power_launched_nbi.value: "summary IDS is derived in OMAS, not read from MDSplus"
+  heating_current_drive.power_launched_nbi.time: "summary IDS is derived in OMAS, not read from MDSplus"
+  heating_current_drive.power_launched_ec.value: "summary IDS is derived in OMAS, not read from MDSplus"
+  heating_current_drive.power_launched_ec.time: "summary IDS is derived in OMAS, not read from MDSplus"
 
 # Requirement validation settings
 requirement_validation:

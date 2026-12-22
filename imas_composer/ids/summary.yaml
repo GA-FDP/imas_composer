@@ -7,9 +7,25 @@
 #
 # MDSplus tree: TRANSPORT
 # Subtree:      TRANSPORT.GLOBAL
+#
+# The power balance terms below come from four other trees instead (NB, RF, the
+# configured EFIT tree and SPECTROSCOPY), one per term.  They are digitised
+# independently of each other, so each keeps its own `.time`, following the
+# convention tau_energy already uses.  The DD places every summary quantity on the
+# single `summary.time`; putting them there would mean picking one time base and
+# resampling the other three, which is a choice for the consumer and not for the
+# mapper.  See POWER_SIGNALS in summary.py for the nodes and their stored units.
 
 # Supported fields (complete list of implemented IDS paths)
 fields:
   - global_quantities.tau_energy.value
   - global_quantities.tau_energy.time
+  - global_quantities.power_ohm.value
+  - global_quantities.power_ohm.time
+  - global_quantities.power_radiated_inside_lcfs.value
+  - global_quantities.power_radiated_inside_lcfs.time
+  - heating_current_drive.power_launched_nbi.value
+  - heating_current_drive.power_launched_nbi.time
+  - heating_current_drive.power_launched_ec.value
+  - heating_current_drive.power_launched_ec.time
   - description
