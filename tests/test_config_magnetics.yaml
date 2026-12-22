@@ -4,8 +4,12 @@
 # Format: field_path: "reason for skipping"
 skip_fields: {
   "magnetics.b_field_pol_probe.field.error": "OMAS does not support error",
+  "magnetics.b_field_pol_probe.field.error_type": "OMAS does not support error_type",
+  "magnetics.b_field_pol_probe.field.error_description": "OMAS does not support error_description",
   "magnetics.b_field_pol_probe.field.data_error_upper": "Sum of the error components; OMAS takes their fmax (checked in test_magnetics_composition.py)",
   "magnetics.flux_loop.flux.error": "OMAS does not support error",
+  "magnetics.flux_loop.flux.error_type": "OMAS does not support error_type",
+  "magnetics.flux_loop.flux.error_description": "OMAS does not support error_description",
   "magnetics.flux_loop.flux.data_error_upper": "Sum of the error components; OMAS takes their fmax (checked in test_magnetics_composition.py)"
 }
 
@@ -44,6 +48,8 @@ omas_path_map:
   magnetics.b_field_pol_probe.field.time: magnetics.b_field_pol_probe.:.field.time
   magnetics.b_field_pol_probe.field.validity: magnetics.b_field_pol_probe.:.field.validity
   magnetics.b_field_pol_probe.field.error: magnetics.b_field_pol_probe.:.field.error
+  magnetics.b_field_pol_probe.field.error_type: magnetics.b_field_pol_probe.:.field.error_type
+  magnetics.b_field_pol_probe.field.error_description: magnetics.b_field_pol_probe.:.field.error_description
   magnetics.b_field_pol_probe.field.data_error_upper: magnetics.b_field_pol_probe.:.field.data_error_upper
 
   # flux_loop - hardware geometry (from mhdin_ods.json via magnetics_hardware)
@@ -59,6 +65,8 @@ omas_path_map:
   magnetics.flux_loop.flux.time: magnetics.flux_loop.:.flux.time
   magnetics.flux_loop.flux.validity: magnetics.flux_loop.:.flux.validity
   magnetics.flux_loop.flux.error: magnetics.flux_loop.:.flux.error
+  magnetics.flux_loop.flux.error_type: magnetics.flux_loop.:.flux.error_type
+  magnetics.flux_loop.flux.error_description: magnetics.flux_loop.:.flux.error_description
   magnetics.flux_loop.flux.data_error_upper: magnetics.flux_loop.:.flux.data_error_upper
 
   # flux_loop - loop voltage (from MDSplus via magnetics_floops_voltage_data)

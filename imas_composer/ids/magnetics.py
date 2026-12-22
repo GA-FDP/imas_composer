@@ -24,6 +24,16 @@ VLOOP_SIGNALS = {
     "PSI6A": "VLOOPI6A",
 }
 
+# Annotations of the error components (IMAS-DD#195), in the order the error compose functions stack them.
+# error_type 0: statistical standard deviation; 1: systematic error expressed as a standard deviation
+BPOL_ERROR_TYPES = [0, 1]
+BPOL_ERROR_DESCRIPTIONS = ["digitizer noise: 10 digitizer counts",
+                           "compensation error: 3% of |field|, as in EFIT"]
+FLOOP_ERROR_TYPES = [0, 1, 1]
+FLOOP_ERROR_DESCRIPTIONS = ["digitizer noise: 10 digitizer counts",
+                            "compensation error: 3% of |flux|, as in EFIT",
+                            "position error: 1e-9 * r * |Ip|, as in EFIT"]
+
 
 class MagneticsMapper(IDSMapper):
     """Maps DIII-D magnetics data to IMAS magnetics IDS."""
@@ -504,6 +514,22 @@ class MagneticsMapper(IDSMapper):
             docs_file=self.CONFIG_PATH
         )
 
+        self.specs["magnetics.b_field_pol_probe.field.error_type"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[],
+            compose=lambda shot, _: np.array([BPOL_ERROR_TYPES] * len(self._load_probes(shot)), dtype=int),
+            ids_path="magnetics.b_field_pol_probe.field.error_type",
+            docs_file=self.CONFIG_PATH
+        )
+
+        self.specs["magnetics.b_field_pol_probe.field.error_description"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[],
+            compose=lambda shot, _: np.array([BPOL_ERROR_DESCRIPTIONS] * len(self._load_probes(shot))),
+            ids_path="magnetics.b_field_pol_probe.field.error_description",
+            docs_file=self.CONFIG_PATH
+        )
+
         self.specs["magnetics.b_field_pol_probe.field.data_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=["magnetics._bpol_data", "magnetics._bpol_time", "magnetics._bpol_header", "magnetics._comp_data", "magnetics._comp_time"],
@@ -610,6 +636,22 @@ class MagneticsMapper(IDSMapper):
             depends_on=["magnetics._floop_data", "magnetics._floop_time", "magnetics._floop_header", "magnetics._comp_data", "magnetics._comp_time", "magnetics._ip_data", "magnetics._ip_time"],
             compose=self._compose_floop_flux_error,
             ids_path="magnetics.flux_loop.flux.error",
+            docs_file=self.CONFIG_PATH
+        )
+
+        self.specs["magnetics.flux_loop.flux.error_type"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[],
+            compose=lambda shot, _: np.array([FLOOP_ERROR_TYPES] * len(self._load_flux_loops(shot)), dtype=int),
+            ids_path="magnetics.flux_loop.flux.error_type",
+            docs_file=self.CONFIG_PATH
+        )
+
+        self.specs["magnetics.flux_loop.flux.error_description"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=[],
+            compose=lambda shot, _: np.array([FLOOP_ERROR_DESCRIPTIONS] * len(self._load_flux_loops(shot))),
+            ids_path="magnetics.flux_loop.flux.error_description",
             docs_file=self.CONFIG_PATH
         )
 
@@ -938,6 +980,8 @@ class MagneticsMapper(IDSMapper):
                    compensation error)
         where header is the ptdata rarray for the probe pointname.
         OMAS and EFIT combine the two by fmax; this keeps them separate.
+        field.error_type and field.error_description annotate the components (BPOL_ERROR_TYPES,
+        BPOL_ERROR_DESCRIPTIONS), which must follow the order stacked here.
         Both components are inf for channels with invalid data or fitweight < 0.5.
         Returns ragged awkward array of shape (n_probes, 2, n_time).
         """
@@ -1046,6 +1090,8 @@ class MagneticsMapper(IDSMapper):
         Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
                    compensation error)
         Element 2: systematic uncertainty, flux loop position error 1e-9 * position.r * abs(Ip)
+        flux.error_type and flux.error_description annotate the components (FLOOP_ERROR_TYPES,
+        FLOOP_ERROR_DESCRIPTIONS), which must follow the order stacked here.
 
         From OMAS magnetics_floops_data (store_differential=False, nref=0), which combines the
         components by fmax; this keeps them separate:

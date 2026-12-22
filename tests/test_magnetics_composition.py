@@ -28,31 +28,50 @@ def test_bpol_error_components_match_omas(composer, omas_data, test_shot):
                                    rtol=1e-10, err_msg=f'probe {k}')
 
 
-def test_error_component_order(composer, test_shot):
-    """Each error component is the term its index stands for.
+def _error_component(error, error_type, error_description, source, expected_type):
+    """Return the error component whose description starts with source, checking its error_type."""
+    matches = [i for i, description in enumerate(error_description) if description.startswith(source)]
+    assert len(matches) == 1, f'{source}: {len(matches)} components in {list(error_description)}'
+    assert error_type[matches[0]] == expected_type, f'{source}: error_type {error_type[matches[0]]}'
+    return error[matches[0]]
 
-    fmax in the OMAS comparisons is symmetric in the components, so it cannot catch swapped ones.
+
+def test_error_annotations_match_components(composer, test_shot):
+    """Each error component found through error_description is the term it names, with its error_type.
+
+    fmax in the OMAS comparisons is symmetric in the components, so it cannot catch a mislabelled one.
     The flux loop check uses the reference loop, which carries no propagated uncertainty.
     """
-    paths = ['magnetics.b_field_pol_probe.field.error', 'magnetics.b_field_pol_probe.field.data',
+    paths = ['magnetics.b_field_pol_probe.field.error', 'magnetics.b_field_pol_probe.field.error_type',
+             'magnetics.b_field_pol_probe.field.error_description', 'magnetics.b_field_pol_probe.field.data',
              'magnetics.b_field_pol_probe.field.validity', 'magnetics.flux_loop.flux.error',
+             'magnetics.flux_loop.flux.error_type', 'magnetics.flux_loop.flux.error_description',
              'magnetics.flux_loop.flux.data', 'magnetics.flux_loop.flux.time',
              'magnetics.flux_loop.position.r', 'magnetics.ip.data', 'magnetics.ip.time']
     out = resolve_and_compose(composer, paths, test_shot)
     for k, valid in enumerate(out['magnetics.b_field_pol_probe.field.validity']):
         if valid != 0:
             continue
-        error = out['magnetics.b_field_pol_probe.field.error'][k].to_numpy()
-        assert np.all(error[0] == error[0][0]), f'probe {k}: digitizer error is not constant'
-        np.testing.assert_allclose(error[1], 0.03 * np.abs(out['magnetics.b_field_pol_probe.field.data'][k].to_numpy()),
+        annotated = (out['magnetics.b_field_pol_probe.field.error'][k].to_numpy(),
+                     out['magnetics.b_field_pol_probe.field.error_type'][k],
+                     out['magnetics.b_field_pol_probe.field.error_description'][k])
+        digitizer = _error_component(*annotated, 'digitizer', 0)
+        assert np.all(digitizer == digitizer[0]), f'probe {k}: digitizer error is not constant'
+        np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1),
+                                   0.03 * np.abs(out['magnetics.b_field_pol_probe.field.data'][k].to_numpy()),
                                    rtol=1e-12, err_msg=f'probe {k}: compensation error')
-    ref = out['magnetics.flux_loop.flux.error'][0].to_numpy()
-    assert np.all(ref[0] == ref[0][0]), 'reference loop: digitizer error is not constant'
-    np.testing.assert_allclose(ref[1], 0.03 * np.abs(out['magnetics.flux_loop.flux.data'][0].to_numpy()),
+    annotated = (out['magnetics.flux_loop.flux.error'][0].to_numpy(),
+                 out['magnetics.flux_loop.flux.error_type'][0],
+                 out['magnetics.flux_loop.flux.error_description'][0])
+    digitizer = _error_component(*annotated, 'digitizer', 0)
+    assert np.all(digitizer == digitizer[0]), 'reference loop: digitizer error is not constant'
+    np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1),
+                               0.03 * np.abs(out['magnetics.flux_loop.flux.data'][0].to_numpy()),
                                rtol=1e-12, err_msg='reference loop: compensation error')
     ip = np.interp(out['magnetics.flux_loop.flux.time'][0].to_numpy(), out['magnetics.ip.time'][0].to_numpy(),
                    out['magnetics.ip.data'][0].to_numpy(), left=0.0, right=0.0)
-    np.testing.assert_allclose(ref[2], 1e-9 * out['magnetics.flux_loop.position.r'][0][0] * np.abs(ip),
+    np.testing.assert_allclose(_error_component(*annotated, 'position', 1),
+                               1e-9 * out['magnetics.flux_loop.position.r'][0][0] * np.abs(ip),
                                rtol=1e-12, err_msg='reference loop: position error')
 
 
