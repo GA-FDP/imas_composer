@@ -7,6 +7,8 @@ rebuild the OMAS data_error_upper from the separate error components.
 
 import numpy as np
 import pytest
+from imas_composer.core import Requirement
+from imas_composer.fetchers import fetch_requirements
 from tests.conftest import load_ids_fields, run_composition_against_omas, resolve_and_compose
 
 pytestmark = [pytest.mark.omas_validation]
@@ -78,7 +80,7 @@ def test_error_annotations_match_components(composer, test_shot):
         ip = np.interp(out['magnetics.flux_loop.flux.time'][k].to_numpy(), out['magnetics.ip.time'][0].to_numpy(),
                        out['magnetics.ip.data'][0].to_numpy(), left=0.0, right=0.0)
         np.testing.assert_allclose(_error_component(*annotated, 'position', 1),
-                                   1e-9 * out['magnetics.flux_loop.position.r'][k][0] * np.abs(ip),
+                                   2 * np.pi * 1e-9 * out['magnetics.flux_loop.position.r'][k][0] * np.abs(ip),
                                    rtol=1e-12, err_msg=f'loop {k}: position error')
 
 
@@ -93,3 +95,78 @@ def test_floop_error_components_match_omas(composer, omas_data, test_shot):
         np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
                                    ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
                                    rtol=1e-10, err_msg=f'loop {k}')
+
+
+def _efit01_measurements(shot, nodes):
+    """Fetch nodes of EFIT01's MEASUREMENTS, which hold EFIT's inputs and weights on the time base MTIME."""
+    requirements = {node: Requirement(f'\\EFIT01::TOP.MEASUREMENTS.{node}', shot, 'EFIT01') for node in nodes}
+    fetched = fetch_requirements(list(requirements.values()))
+    for node, requirement in requirements.items():
+        assert not isinstance(fetched[requirement.as_key()], Exception), f'EFIT01 {node}: {fetched[requirement.as_key()]}'
+    return {node: np.asarray(fetched[requirement.as_key()]) for node, requirement in requirements.items()}
+
+
+def test_bpol_digitizer_error_matches_efit(composer, test_shot):
+    """EFIT01's probe uncertainty is the larger of 3% of its probe signal and composer's digitizer term.
+
+    EFIT stores 1/sigma as FWTMP2 (nsq=1 in data_input.F90, fitweight 1) and 0 for a probe it excludes.
+    Its sigma is max(serror * |EXPMPI|, vbit * bit) with serror = 0.03 and vbit = 80 for these shots,
+    so wherever the digitizer floor sets it, it checks composer's digitizer term against EFIT.
+    """
+    paths = ['magnetics.b_field_pol_probe.field.error', 'magnetics.b_field_pol_probe.field.error_type',
+             'magnetics.b_field_pol_probe.field.error_description', 'magnetics.b_field_pol_probe.field.validity']
+    out = resolve_and_compose(composer, paths, test_shot)
+    efit = _efit01_measurements(test_shot, ['FWTMP2', 'EXPMPI'])
+    validity = out['magnetics.b_field_pol_probe.field.validity']
+    assert efit['FWTMP2'].shape[1] == len(validity), 'EFIT01 and composer list a different number of probes'
+    n_floor_slices = 0
+    for k, valid in enumerate(validity):
+        used = efit['FWTMP2'][:, k] > 0
+        if valid != 0 or not np.any(used):
+            continue
+        annotated = (out['magnetics.b_field_pol_probe.field.error'][k].to_numpy(),
+                     out['magnetics.b_field_pol_probe.field.error_type'][k],
+                     out['magnetics.b_field_pol_probe.field.error_description'][k])
+        digitizer = _error_component(*annotated, 'digitizer', 0)[0]
+        sigma_efit = 1.0 / efit['FWTMP2'][used, k]
+        compensation_efit = 0.03 * np.abs(efit['EXPMPI'][used, k])
+        np.testing.assert_allclose(sigma_efit, np.maximum(compensation_efit, digitizer), rtol=1e-5,
+                                   err_msg=f'probe {k}')
+        n_floor_slices += np.sum(digitizer > compensation_efit)
+    assert n_floor_slices > 0, 'the digitizer floor sets no EFIT uncertainty, so this test checks nothing'
+
+
+def test_floop_digitizer_error_matches_efit(composer, test_shot):
+    """EFIT01's flux loop uncertainty, times 2pi, is composer's digitizer term wherever that floor sets it.
+
+    EFIT stores 1/sigma as FWTSI and 0 for a loop it excludes. With kersil = 3 its sigma is
+    max(vbit * bit, errsil * |SILOPT|, sicont * r * |PLASMA|) (data_input.F90), errsil = 0.03 and
+    sicont = 1e-9, per radian. EFIT01 runs with fitsiref, so SILOPT is each loop's differential flux and 0 for
+    the reference loop. The other two terms rebuilt from the stored SILOPT and PLASMA differ from EFIT's by up
+    to 7e-4, so they only decide where the floor is at least 1% above them: there EFIT's sigma must be the
+    digitizer term, including the 2pi to Wb, and everywhere it must be at least that.
+    """
+    paths = ['magnetics.flux_loop.flux.error', 'magnetics.flux_loop.flux.error_type',
+             'magnetics.flux_loop.flux.error_description', 'magnetics.flux_loop.flux.validity',
+             'magnetics.flux_loop.position.r']
+    out = resolve_and_compose(composer, paths, test_shot)
+    efit = _efit01_measurements(test_shot, ['FWTSI', 'SILOPT', 'PLASMA'])
+    validity = out['magnetics.flux_loop.flux.validity']
+    assert efit['FWTSI'].shape[1] == len(validity), 'EFIT01 and composer list a different number of flux loops'
+    n_floor_slices = 0
+    for k, valid in enumerate(validity):
+        used = efit['FWTSI'][:, k] > 0
+        if valid != 0 or not np.any(used):
+            continue
+        annotated = (out['magnetics.flux_loop.flux.error'][k].to_numpy(),
+                     out['magnetics.flux_loop.flux.error_type'][k],
+                     out['magnetics.flux_loop.flux.error_description'][k])
+        digitizer = _error_component(*annotated, 'digitizer', 0)[0]
+        sigma_efit = 2 * np.pi / efit['FWTSI'][used, k]
+        compensation_efit = 2 * np.pi * 0.03 * np.abs(efit['SILOPT'][used, k])
+        position_efit = 2 * np.pi * 1e-9 * out['magnetics.flux_loop.position.r'][k][0] * np.abs(efit['PLASMA'][used])
+        floor = digitizer > 1.01 * np.maximum(compensation_efit, position_efit)
+        np.testing.assert_allclose(sigma_efit[floor], digitizer, rtol=1e-5, err_msg=f'loop {k}')
+        assert np.all(sigma_efit >= digitizer * (1 - 1e-5)), f'loop {k}: EFIT sigma below the digitizer floor'
+        n_floor_slices += np.sum(floor)
+    assert n_floor_slices > 0, 'the digitizer floor sets no EFIT uncertainty, so this test checks nothing'
