@@ -52,6 +52,30 @@ ATIME_TOLERANCE = 0.1
 EFIT_IP_RELATIVE_UNCERTAINTY = 0.03
 
 
+def inverse_weight(weight: np.ndarray) -> np.ndarray:
+    """
+    Uncertainty of a magnetic measurement as 1 / EFIT's fitting weight.
+
+    EFIT stores the weight of every channel (FWTSI, FWTMP2) for every shot, while the error nodes (SIGSIL, SIGMPI) are
+    usually absent. For the stored weights, 1 / weight equals the error node to float32 precision (shot 200000, EFIT01
+    and EFIT02), so this is the uncertainty EFIT itself used.
+
+    Parameters
+    ----------
+    weight : np.ndarray
+        EFIT's fitting weight per time and channel, in the units of the error node it replaces.
+
+    Returns
+    -------
+    np.ndarray
+        1 / weight, and inf where EFIT gave no usable weight (zero, negative or not finite). An infinite uncertainty
+        switches the channel off in the likelihood, the convention of IDA for masked measurements.
+    """
+    weight = np.asarray(weight, dtype=float)
+    usable = np.isfinite(weight) & (weight > 0)
+    return np.where(usable, 1.0 / np.where(usable, weight, 1.0), np.inf)
+
+
 def filter_padding(arr: np.ndarray, mask: np.ndarray) -> ak.Array:
     """
     Remove padding from 2D array using boolean mask, returning ragged awkward array.
@@ -893,15 +917,9 @@ class EquilibriumMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["equilibrium._sigmpi"] = IDSEntrySpec(
-            stage=RequirementStage.DIRECT,
-            static_requirements=[Requirement(f'{self.measurements_node}.SIGMPI', 0, self.efit_tree)],
-            ids_path="equilibrium._sigmpi",
-            docs_file=self.DOCS_PATH
-        )
         self.specs["equilibrium.time_slice.constraints.bpol_probe.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigmpi", "equilibrium._constraint_time_indices"],
+            depends_on=["equilibrium._fwtmp2", "equilibrium._constraint_time_indices"],
             compose=self._compose_bpol_probe_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.bpol_probe.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -1035,15 +1053,9 @@ class EquilibriumMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["equilibrium._sigsil"] = IDSEntrySpec(
-            stage=RequirementStage.DIRECT,
-            static_requirements=[Requirement(f'{self.measurements_node}.SIGSIL', 0, self.efit_tree)],
-            ids_path="equilibrium._sigsil",
-            docs_file=self.DOCS_PATH
-        )
         self.specs["equilibrium.time_slice.constraints.flux_loop.measured_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=["equilibrium._sigsil", "equilibrium._bcentr", "equilibrium._cpasma_cocos", "equilibrium._constraint_time_indices"],
+            depends_on=["equilibrium._fwtsi", "equilibrium._bcentr", "equilibrium._cpasma_cocos", "equilibrium._constraint_time_indices"],
             compose=self._compose_flux_loop_measured_error_upper,
             ids_path="equilibrium.time_slice.constraints.flux_loop.measured_error_upper",
             docs_file=self.DOCS_PATH
@@ -2794,17 +2806,17 @@ class EquilibriumMapper(IDSMapper):
 
     def _compose_flux_loop_measured_error_upper(self, shot: int, raw_data: dict) -> np.ndarray:
         """
-        Compose flux loop measurement error with COCOS transformation and time filtering.
+        Compose flux loop measurement error as 1 / FWTSI with COCOS transformation and time filtering.
 
-        OMAS: data(\\EFIT::TOP.MEASUREMENTS.SIGSIL)
-        Transform: PSI (error on magnetic flux requires same COCOS conversion as flux)
+        Transform: PSI (error on magnetic flux requires same COCOS conversion as flux). The weight is converted
+        before the transformation, since the error is in the same units as the stored SIGSIL it replaces.
         """
-        sigsil_key = Requirement(f'{self.measurements_node}.SIGSIL', self.resolve_shot(shot), self.efit_tree).as_key()
-        error_all_times = raw_data[sigsil_key]
+        fwtsi_key = Requirement(f'{self.measurements_node}.FWTSI', self.resolve_shot(shot), self.efit_tree).as_key()
+        weight_all_times = raw_data[fwtsi_key]
 
         # Apply time filtering
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
-        error = error_all_times[time_indices]
+        error = inverse_weight(weight_all_times[time_indices])
 
         return self._apply_cocos_transform(error, shot, raw_data,
                                            "equilibrium.time_slice.constraints.flux_loop.measured_error_upper", no_sign=True)
@@ -3095,11 +3107,11 @@ class EquilibriumMapper(IDSMapper):
         return measured_all_times[time_indices]
 
     def _compose_bpol_probe_measured_error_upper(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Compose bpol probe measured error with time filtering."""
-        sigmpi_key = Requirement(f'{self.measurements_node}.SIGMPI', self.resolve_shot(shot), self.efit_tree).as_key()
-        error_all_times = raw_data[sigmpi_key]
+        """Compose bpol probe measured error as 1 / FWTMP2 with time filtering."""
+        fwtmp2_key = Requirement(f'{self.measurements_node}.FWTMP2', self.resolve_shot(shot), self.efit_tree).as_key()
+        weight_all_times = raw_data[fwtmp2_key]
         time_indices = self._compose_constraint_time_indices(shot, raw_data)
-        return error_all_times[time_indices]
+        return inverse_weight(weight_all_times[time_indices])
 
     def _compose_bpol_probe_weight(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose bpol probe weight with time filtering."""
