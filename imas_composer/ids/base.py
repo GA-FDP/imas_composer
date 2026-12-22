@@ -38,6 +38,24 @@ from pathlib import Path
 import yaml
 
 
+def efit_digitizer_counts(shot: int) -> int:
+    """
+    Number of digitizer counts in EFIT's uncertainty floor of the magnetics and coil currents (EFIT's vbit).
+
+    EFIT sets vbit = 80 for shots after 152000 and keeps its default 10 before (setup_data_fetch.F90).
+    The DIII-D magnetics digitizers moved from 12-bit to 16-bit words between shots 150000 and 151500,
+    which made one count about 8x smaller in physical units (ptdata headers), so 80 counts after the
+    upgrade are the floor of 10 counts before it.
+
+    Args:
+        shot: DIII-D shot number.
+
+    Returns:
+        Number of digitizer counts, multiplied by the physical unit of one count, header[3]*header[4].
+    """
+    return 80 if shot > 152000 else 10
+
+
 class IDSMapper:
     """Base class for all IDS mappers."""
 

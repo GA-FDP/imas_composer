@@ -14,7 +14,7 @@ import numpy as np
 import awkward as ak
 
 from ..core import RequirementStage, Requirement, IDSEntrySpec, NoData
-from .base import IDSMapper
+from .base import IDSMapper, efit_digitizer_counts
 
 # Loop voltage ptdata per flux loop identifier: the slow digitizer with the smallest dynamic range
 VLOOP_SIGNALS = {
@@ -27,12 +27,12 @@ VLOOP_SIGNALS = {
 # Annotations of the error components (IMAS-DD#195), in the order the error compose functions stack them.
 # error_type 0: statistical standard deviation; 1: systematic error expressed as a standard deviation
 BPOL_ERROR_TYPES = [0, 1]
-BPOL_ERROR_DESCRIPTIONS = ["digitizer noise: 10 digitizer counts",
+BPOL_ERROR_DESCRIPTIONS = ["digitizer noise: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
                            "compensation error: 3% of |field|, as in EFIT"]
 FLOOP_ERROR_TYPES = [0, 1, 1]
-FLOOP_ERROR_DESCRIPTIONS = ["digitizer noise: 10 digitizer counts",
+FLOOP_ERROR_DESCRIPTIONS = ["digitizer noise: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
                             "compensation error: 3% of |flux|, as in EFIT",
-                            "position error: 1e-9 * r * |Ip|, as in EFIT"]
+                            "position error: 2pi * 1e-9 * r * |Ip|, EFIT's 1e-9 * r * |Ip| per radian"]
 
 
 class MagneticsMapper(IDSMapper):
@@ -848,8 +848,10 @@ class MagneticsMapper(IDSMapper):
         """
         Compute uncertainty for plasma current.
 
-        From OMAS: abs(header[3] * header[4]) * ones(nt) * 10.0
-        where header is the ptdata rarray for IP
+        IP: abs(header[3] * header[4]) * ones(nt) * efit_digitizer_counts(shot), EFIT's digitizer floor,
+        where header is the ptdata rarray for IP.
+        IPSPR15V: abs(header[3] * header[4]) * ones(nt) * 10.0, as in OMAS. EFIT does not use IPSPR15V, and its
+        header is that of processed real data (dfi 2203) with header[3] * header[4] = 1, not a digitizer count.
         Returns awkward array of shape (n_measurements,) where each element is a 1D time series.
         For DIII-D: 2 measurements (IP and IPSPR15V) with different time bases.
         """
@@ -858,15 +860,13 @@ class MagneticsMapper(IDSMapper):
         nt_ip = len(raw_data[ip_key]['data'])
         ip_header = raw_data[ip_key]['rarray']
 
-        # OMAS formula for IP: abs(header[3] * header[4]) * ones(nt) * 10.0
-        ip_error = np.abs(ip_header[3] * ip_header[4]) * np.ones(nt_ip) * 10.0
+        ip_error = np.abs(ip_header[3] * ip_header[4]) * np.ones(nt_ip) * efit_digitizer_counts(shot)
 
         # Get the second IP source (IPSPR15V) data to determine time length
         ipspr15v_key = Requirement("IPSPR15V", shot, "__ptdata__").as_key()
         nt_ipspr15v = len(raw_data[ipspr15v_key]['data'])
         ipspr15v_header = raw_data[ipspr15v_key]['rarray']
 
-        # OMAS formula for IPSPR15V: abs(header[3] * header[4]) * ones(nt) * 10.0 * unit_conversion
         # Since IPSPR15V is in units of 2 V/MA, the error also needs to be scaled by 500e3
         ipspr15v_error = np.abs(ipspr15v_header[3] * ipspr15v_header[4]) * np.ones(nt_ipspr15v) * 10.0 * 500e3
 
@@ -983,10 +983,10 @@ class MagneticsMapper(IDSMapper):
         """
         Compute uncertainty components for b_field_pol_probe channels, shape (2, n_time) per probe.
 
-        Element 0: statistical uncertainty, digitizer noise abs(header[3]*header[4]) * ones(nt) * 10.0
+        Element 0: statistical uncertainty, digitizer noise abs(header[3]*header[4]) * ones(nt) * n_counts
         Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
                    compensation error)
-        where header is the ptdata rarray for the probe pointname.
+        where header is the ptdata rarray for the probe pointname and n_counts = efit_digitizer_counts(shot).
         OMAS and EFIT combine the two by fmax; this keeps them separate.
         field.error_type and field.error_description annotate the components (BPOL_ERROR_TYPES,
         BPOL_ERROR_DESCRIPTIONS), which must follow the order stacked here.
@@ -1009,7 +1009,7 @@ class MagneticsMapper(IDSMapper):
                 time_s = raw_data[key]['times'] / 1000.0
                 compensated = self._apply_compensation(corrections, shot, raw_data, p['identifier'], data, time_s)
                 header = raw_data[key]['rarray']
-                digi_error = np.abs(header[3] * header[4]) * np.ones(nt) * 10.0
+                digi_error = np.abs(header[3] * header[4]) * np.ones(nt) * efit_digitizer_counts(shot)
                 rel_error = 0.03 * np.abs(compensated)
                 result.append(np.stack([digi_error, rel_error]))
         return ak.Array(result)
@@ -1094,10 +1094,12 @@ class MagneticsMapper(IDSMapper):
         """
         Compute uncertainty components for flux_loop channels, shape (3, n_time) per loop.
 
-        Element 0: statistical uncertainty, digitizer noise 10 * abs(header[3]*header[4]) * ones(nt)
+        Element 0: statistical uncertainty, digitizer noise 2pi * n_counts * abs(header[3]*header[4]) * ones(nt)
         Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
                    compensation error)
-        Element 2: systematic uncertainty, flux loop position error 1e-9 * position.r * abs(Ip)
+        Element 2: systematic uncertainty, flux loop position error 2pi * 1e-9 * position.r * abs(Ip)
+        where n_counts = efit_digitizer_counts(shot). The raw flux, the header and EFIT's position term are
+        per radian; the 2pi converts the digitizer and position terms to Wb, as flux.data is.
         flux.error_type and flux.error_description annotate the components (FLOOP_ERROR_TYPES,
         FLOOP_ERROR_DESCRIPTIONS), which must follow the order stacked here.
 
@@ -1105,7 +1107,7 @@ class MagneticsMapper(IDSMapper):
         components by fmax; this keeps them separate. All components are inf for invalid channels
         (data missing or fitweight < 0.5).
 
-        Unlike OMAS, the uncertainty of the reference loop (index 0) is not propagated into the
+        As in OMAS, the uncertainty of the reference loop (index 0) is not propagated into the
         other loops. flux.data adds the reference loop to every differential loop, a normalization
         common to all loops: its error is one offset shared by them, not an independent error of each,
         and a consumer that fits the reference offset (IDA, EFIT) absorbs it. Each loop carries the
@@ -1129,14 +1131,14 @@ class MagneticsMapper(IDSMapper):
             else:
                 compensated = self._apply_compensation(corrections, shot, raw_data, f['identifier'], data, time_s)
                 header = raw_data[key]['rarray']
-                digi_error = 10 * np.abs(header[3] * header[4]) * np.ones(nt)
+                digi_error = 2 * np.pi * efit_digitizer_counts(shot) * np.abs(header[3] * header[4]) * np.ones(nt)
                 rel_error = 0.03 * np.abs(compensated)
                 # Interpolate Ip to flux loop time base for position_error term
                 ip_key = Requirement("IP", shot, "__ptdata__").as_key()
                 Ip = np.interp(time_s, np.ravel(raw_data[ip_key]['times']) / 1000.0,
                             np.ravel(raw_data[ip_key]['data']), left=0.0, right=0.0)
                 position_r = f['position'][0]['r']
-                position_error = 1.e-9 * position_r * np.abs(Ip)
+                position_error = 2 * np.pi * 1.e-9 * position_r * np.abs(Ip)
                 result.append(np.stack([digi_error, rel_error, position_error]))
         return ak.Array(result)
 
@@ -1144,7 +1146,7 @@ class MagneticsMapper(IDSMapper):
         """
         Compute total uncertainty for flux_loop channels: the sum of the components of flux.error.
 
-        Differs from OMAS, which takes the fmax of the components and adds the reference loop's in quadrature.
+        Differs from OMAS, which takes the fmax of the components.
         Returns ragged awkward array of shape (n_loops, n_time).
         """
         return ak.sum(self._compose_floop_flux_error(shot, raw_data), axis=1)
