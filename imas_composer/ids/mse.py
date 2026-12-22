@@ -18,6 +18,10 @@ What EFIT stores and what is mapped:
   read by EFIT from the MSE calibration file (mrz_*.dat). EFIT stores them per slice; they are
   static and mapped as a single active_spatial_resolution entry. EFIT has no A7 node.
 
+A slice EFIT did not write holds the netCDF fill value 9.97e36 in every MEASUREMENTS node (the last 11
+slices of EFIT02ER on shot 203188). It is mapped as NaN, with validity_timed -2, and the static
+geometry is taken from the other slices.
+
 Open points (coefficient source, A7, E_r, uncertainty) are tracked in the follow-up issue linked
 from GA-FDP/imas_composer#167.
 """
@@ -42,6 +46,8 @@ class MseMapper(IDSMapper):
 
     # EFIT stores MTIME in ms
     MTIME_TO_SECONDS = 1e-3
+    # A slice EFIT did not write holds the netCDF fill value 9.97e36 in every node; read as NaN
+    FILL_THRESHOLD = 1e30
     # Some slices hold a huge fill value in FWTGAM instead of a weight; ida_lite treats everything
     # above this bound as unused, and so does this mapper.
     MAX_VALID_WEIGHT = 1e10
@@ -60,7 +66,9 @@ class MseMapper(IDSMapper):
         return Requirement(f'{self.measurements_node}.{node}', shot, self.TREE)
 
     def _node(self, node: str, shot: int, raw_data: dict) -> np.ndarray:
-        return np.asarray(raw_data[self._requirement(node, shot).as_key()], dtype=float)
+        """The node as floats, with NaN where EFIT wrote the netCDF fill value."""
+        values = np.asarray(raw_data[self._requirement(node, shot).as_key()], dtype=float)
+        return np.where(np.abs(values) < self.FILL_THRESHOLD, values, np.nan)
 
     def _build_specs(self):
         for node in self.NODES:
@@ -97,16 +105,27 @@ class MseMapper(IDSMapper):
         """
         A geometry node, (n_times, n_channels) on the tree, as one (n_channels,) row.
 
-        Raises if the rows differ: a time-dependent geometry would need one
-        active_spatial_resolution entry per slice, which this mapper does not provide.
+        Slices EFIT did not write (all NaN) are skipped. Raises if the other rows differ: a
+        time-dependent geometry would need one active_spatial_resolution entry per slice, which
+        this mapper does not provide. A channel that is NaN on every slice stays NaN.
         """
         values = self._node(node, shot, raw_data)
-        if values.ndim != 2 or not np.array_equal(values, np.broadcast_to(values[0], values.shape)):
+        if values.ndim != 2:
+            raise ValueError(
+                f'{self.measurements_node}.{node} of shot {shot} has shape {values.shape}, '
+                'expected (n_times, n_channels).'
+            )
+        written = values[~np.all(np.isnan(values), axis=1)]
+        if written.shape[0] == 0:
+            raise ValueError(
+                f'{self.measurements_node}.{node} of shot {shot} holds the fill value on every slice.'
+            )
+        if not np.array_equal(written, np.broadcast_to(written[0], written.shape), equal_nan=True):
             raise ValueError(
                 f'{self.measurements_node}.{node} of shot {shot} is not the same on every slice '
                 f'(shape {values.shape}); the mse mapper assumes a static geometry.'
             )
-        return values[0]
+        return written[0]
 
     def _compose_time(self, shot: int, raw_data: dict) -> np.ndarray:
         """(n_channels, n_times) MTIME in s, the same for every channel."""
