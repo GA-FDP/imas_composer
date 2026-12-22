@@ -325,7 +325,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only extend if data exists and is non-empty
-            if coord_key in raw_data:
+            if self._has_data(raw_data, coord_key):
                 coord_data = raw_data[coord_key]
                 if len(coord_data) > 0:
                     positions.extend(coord_data)
@@ -342,7 +342,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only extend if data exists and is non-empty
-            if coord_key in raw_data:
+            if self._has_data(raw_data, coord_key):
                 coord_data = raw_data[coord_key]
                 if len(coord_data) > 0:
                     positions.extend(coord_data)
@@ -359,7 +359,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only extend if data exists and is non-empty
-            if coord_key in raw_data:
+            if self._has_data(raw_data, coord_key):
                 coord_data = raw_data[coord_key]
                 if len(coord_data) > 0:
                     # Convert to IMAS convention: negative radians
@@ -391,7 +391,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only process if data exists and is non-empty
-            if time_key not in raw_data:
+            if not self._has_data(raw_data, time_key):
                 continue
 
             # Get time for this system
@@ -435,7 +435,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only process if data exists
-            if data_key not in raw_data:
+            if not self._has_data(raw_data, data_key):
                 continue
 
             # Get data for this system (shape: n_channels_this_system, n_time)
@@ -478,7 +478,7 @@ class ThomsonScatteringMapper(IDSMapper):
             ).as_key()
 
             # Only process if data exists
-            if error_key not in raw_data:
+            if not self._has_data(raw_data, error_key):
                 continue
 
             # Get error for this system (shape: n_channels_this_system, n_time)
@@ -499,6 +499,24 @@ class ThomsonScatteringMapper(IDSMapper):
         return ak.Array(all_errors)
     
     # Helper functions
+
+    @staticmethod
+    def _has_data(raw_data: dict, key: tuple) -> bool:
+        """
+        Whether raw_data holds usable data for a system's node.
+
+        A system with no channels in this shot (e.g. the DIVERTOR on DIII-D) is served as its NoData exception, not
+        left out of raw_data, so a plain membership test would let that exception through into the composition.
+
+        Args:
+            raw_data: Fetched raw data, keyed by Requirement.as_key()
+            key: Requirement key of the node
+
+        Returns:
+            True if the node was fetched and is not an exception
+        """
+        return key in raw_data and not isinstance(raw_data[key], Exception)
+
 
     def _get_system_channel_count(self, system: str, shot: int, raw_data: dict) -> int:
         """Get number of channels in a system"""
