@@ -24,6 +24,12 @@ fields:
   - b_field_pol_probe.field.data
   - b_field_pol_probe.field.time
   - b_field_pol_probe.field.validity
+  # error, error_type and error_description are not yet IMAS fields (proposed in IMAS-Data-Dictionary#195):
+  # error holds the uncertainty components, error_type says whether each is statistical (0) or systematic (1),
+  # error_description names its source; data_error_upper is the sum of the components
+  - b_field_pol_probe.field.error
+  - b_field_pol_probe.field.error_type
+  - b_field_pol_probe.field.error_description
   - b_field_pol_probe.field.data_error_upper
   # flux_loop: hardware geometry (from mhdin_ods.json)
   - flux_loop.identifier
@@ -35,6 +41,12 @@ fields:
   - flux_loop.flux.data
   - flux_loop.flux.time
   - flux_loop.flux.validity
+  # error, error_type and error_description are not yet IMAS fields (proposed in IMAS-Data-Dictionary#195):
+  # error holds the uncertainty components, error_type says whether each is statistical (0) or systematic (1),
+  # error_description names its source; data_error_upper is the sum of the components
+  - flux_loop.flux.error
+  - flux_loop.flux.error_type
+  - flux_loop.flux.error_description
   - flux_loop.flux.data_error_upper
   # flux_loop: loop voltage (from MDSplus VLOOP ptdata; empty for loops without a VLOOP signal)
   - flux_loop.voltage.data
