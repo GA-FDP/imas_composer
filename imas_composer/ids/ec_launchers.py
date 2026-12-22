@@ -318,9 +318,9 @@ class EcLaunchersMapper(IDSMapper):
                 Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}STAT', shot, 'RF'),
                 Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}XMFRAC', shot, 'RF'),
                 Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}FPWRC', shot, 'RF'),
-                Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}FPWRC+01) / 1E3', shot, 'RF'),
+                Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}FPWRC)', shot, 'RF'),
                 Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG', shot, 'RF'),
-                Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF'),
+                Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF'),
                 Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}POLANG', shot, 'RF'),
             ])
 
@@ -366,8 +366,8 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
-            time = np.atleast_1d(raw_data[time_key])
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
+            time = np.atleast_1d(raw_data[time_key]).astype(float) / 1e3
 
             # OMAS uses 0 if only single time point
             if len(time) == 1:
@@ -430,7 +430,7 @@ class EcLaunchersMapper(IDSMapper):
             gyr = gyrotron_name.upper()[:3]
 
             # Get time array length
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -451,7 +451,7 @@ class EcLaunchersMapper(IDSMapper):
             gyr = gyrotron_name.upper()[:3]
 
             # Get time array length
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -472,7 +472,7 @@ class EcLaunchersMapper(IDSMapper):
             gyr = gyrotron_name.upper()[:3]
 
             # Get time array length
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -515,7 +515,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -532,7 +532,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -560,8 +560,8 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}FPWRC+01) / 1E3', shot, 'RF').as_key()
-            times = np.atleast_1d(raw_data[time_key])
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}FPWRC)', shot, 'RF').as_key()
+            times = np.atleast_1d(raw_data[time_key]).astype(float) / 1e3
 
             time_arrays.append(times)
 
@@ -592,7 +592,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -609,7 +609,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
             ntime = len(time) if len(time) > 1 else 1
 
@@ -638,7 +638,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
 
             aziang_key = Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG', shot, 'RF').as_key()
@@ -667,7 +667,7 @@ class EcLaunchersMapper(IDSMapper):
             gyrotron_name = self._get_gyrotron_name(shot, raw_data, system_no)
             gyr = gyrotron_name.upper()[:3]
 
-            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG+01) / 1E3', shot, 'RF').as_key()
+            time_key = Requirement(f'dim_of(.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG)', shot, 'RF').as_key()
             time = np.atleast_1d(raw_data[time_key])
 
             aziang_key = Requirement(f'.ECH.{gyrotron_name.upper()}.EC{gyr}AZIANG', shot, 'RF').as_key()

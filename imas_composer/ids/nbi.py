@@ -177,7 +177,7 @@ class NbiMapper(IDSMapper):
         requirements = []
         for beam_name in self.beam_names:
             # Time is derived from the dimension of the field
-            mds_path = f'dim_of(\\NB::TOP.NB{beam_name}.{field}_{beam_name}, 0)/1E3'
+            mds_path = f'dim_of(\\NB::TOP.NB{beam_name}.{field}_{beam_name}, 0)'
             requirements.append(Requirement(mds_path, 0, 'NB'))
 
         return requirements
@@ -192,9 +192,10 @@ class NbiMapper(IDSMapper):
         """Compose power launched time arrays."""
         time_arrays = []
         for beam_name in self.beam_names:
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time = raw_data[Requirement(time_path, shot, 'NB').as_key()]
-            time_arrays.append(np.array([]) if isinstance(time, NoData) else time)
+            # stored as float32 ms: convert in float64, not in TDI
+            time_arrays.append(np.array([]) if isinstance(time, NoData) else np.asarray(time, dtype=float) / 1e3)
 
         return ak.Array(time_arrays)
 
@@ -217,9 +218,10 @@ class NbiMapper(IDSMapper):
         time_arrays = []
         for beam_name in self.beam_names:
             # VBEAM uses PINJ time (OMAS: data[f"{beam_name}.VBEAM_time"] = data[f"{beam_name}.PINJ_time"])
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time = raw_data[Requirement(time_path, shot, 'NB').as_key()]
-            time_arrays.append(np.array([]) if isinstance(time, NoData) else time)
+            # stored as float32 ms: convert in float64, not in TDI
+            time_arrays.append(np.array([]) if isinstance(time, NoData) else np.asarray(time, dtype=float) / 1e3)
 
         return ak.Array(time_arrays)
 
@@ -235,7 +237,7 @@ class NbiMapper(IDSMapper):
             vbeam_key = Requirement(vbeam_path, shot, 'NB').as_key()
 
             # Get time array for broadcasting if needed
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time = raw_data[Requirement(time_path, shot, 'NB').as_key()]
             if isinstance(time, NoData):
                 energy_arrays.append(np.array([]))

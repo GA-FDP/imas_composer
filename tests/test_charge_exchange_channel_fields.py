@@ -128,7 +128,10 @@ def _synthetic_tree(shot: int, channels: dict, beam_order=None) -> dict:
             data[(f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LINEID', shot, 'IONS')] = spec['lineid']
             intensity = f'\\IONS::TOP.CER.CERAUTO.{sub}.CHANNEL{ch:02d}.INTENSITY'
             data[(intensity, shot, 'IONS')] = spec['radiance']
-            data[(f'dim_of({intensity}, 0)/1000', shot, 'IONS')] = np.linspace(1.0, 2.0, spec['radiance'].size)
+            # the tree stores the time in float32 ms
+            data[(f'dim_of({intensity}, 0)', shot, 'IONS')] = np.linspace(
+                1000.0, 2000.0, spec['radiance'].size, dtype=np.float32
+            )
             array_order.append(f'{sub[0:4]}{ch}'.encode())
             indices.append(indices[-1] + spec['density'].size)
             impdens.append(spec['density'])

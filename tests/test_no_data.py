@@ -28,7 +28,7 @@ FAILURE_MODES = [
     pytest.param("NB", 111203, "\\pinj0", "INVTREE", id="old_shot_missing_node"),
     pytest.param("IONS", 118162, "\\IONS::TOP.IMPDENS.CERAUTO.ZEFF", "INVTREE", id="old_shot_missing_subtree"),
     # Node did not exist yet, wrapped in an expression: getMany reports NNF
-    pytest.param("NB", 118162, "dim_of(\\NB::TOP.NB30L.PINJ_30L, 0)/1E3", "NNF",
+    pytest.param("NB", 118162, "dim_of(\\NB::TOP.NB30L.PINJ_30L, 0)", "NNF",
                  id="old_shot_missing_node_expression"),
 ]
 
