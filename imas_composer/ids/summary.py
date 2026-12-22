@@ -25,13 +25,19 @@ per-quantity ``.time`` convention established by ``tau_energy`` is used instead:
   - summary.global_quantities.power_ohm                ← EFIT RESULTS.CONFINEMENT.POWER:POH
   - summary.global_quantities.power_radiated_inside_lcfs
                                                        ← SPECTROSCOPY bolometer BOLFIT01
+
+Internal inductance and surface loop voltage, from the real-time EFIT (see
+REALTIME_EFIT_TREE), each on its own ``.time`` like the power terms:
+  - summary.global_quantities.li       ← EFITRT1 RESULTS.AEQDSK.LI3
+  - summary.global_quantities.v_loop   ← d/dt of EFITRT1 RESULTS.GEQDSK.SSIBRY in COCOS 11
 """
 
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import numpy as np
 
+from ..cocos import apply_cocos_transform
 from ..core import IDSEntrySpec, Requirement, RequirementStage
 
 from .base import IDSMapper
@@ -54,6 +60,23 @@ class _PowerSignal:
     treename: str = None
     to_watts: float = 1.0
     from_efit: bool = False
+
+
+# The real-time EFIT run of every shot. li_3 is taken from it rather than from the
+# configured EFIT tree, so that a consumer can get the magnetic energy of the plasma
+# current without depending on an offline reconstruction. It is keyed by the plain
+# shot number, whatever EFIT run id is configured.
+REALTIME_EFIT_TREE = "EFITRT1"
+LI3_NODE = rf"\{REALTIME_EFIT_TREE}::TOP.RESULTS.AEQDSK.LI3"
+LI3_TIME_NODE = rf"\{REALTIME_EFIT_TREE}::TOP.RESULTS.AEQDSK.ATIME"
+# Boundary flux of the same reconstruction, its time base (ms) and the Bt and Ip that
+# identify the COCOS it is stored in. EFITRT1 leaves its own AEQDSK.VSURF at zero, so
+# the loop voltage is taken from the boundary flux.
+BOUNDARY_FLUX_NODES = {
+    name: rf"\{REALTIME_EFIT_TREE}::TOP.RESULTS.GEQDSK.{name}" for name in ("SSIBRY", "GTIME", "BCENTR", "CPASMA")
+}
+# The IDS path whose COCOS transform the boundary flux takes (PSI in cocos.yaml).
+BOUNDARY_FLUX_COCOS_PATH = "equilibrium.time_slice.global_quantities.psi_boundary"
 
 
 # Power balance terms, keyed by the IDS path they fill (without the .value/.time leaf).
@@ -175,6 +198,50 @@ class SummaryMapper(IDSMapper):
         for ids_prefix, signal in POWER_SIGNALS.items():
             self._build_power_specs(ids_prefix, signal)
 
+        # --- internal: li_3 of the real-time EFIT and its time base (ms) ---
+        self.specs["summary._li3"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[Requirement(LI3_NODE, 0, REALTIME_EFIT_TREE)],
+            ids_path="summary._li3",
+            docs_file=self.CONFIG_PATH,
+        )
+        self.specs["summary._li3_time"] = IDSEntrySpec(
+            stage=RequirementStage.DIRECT,
+            static_requirements=[Requirement(LI3_TIME_NODE, 0, REALTIME_EFIT_TREE)],
+            ids_path="summary._li3_time",
+            docs_file=self.CONFIG_PATH,
+        )
+
+        # --- public: summary.global_quantities.li.value / .time ---
+        # Both leaves depend on both nodes, for the same reason as the power terms.
+        for leaf, compose in (("value", self._compose_li_value), ("time", self._compose_li_time)):
+            self.specs[f"summary.global_quantities.li.{leaf}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=["summary._li3", "summary._li3_time"],
+                compose=compose,
+                ids_path=f"summary.global_quantities.li.{leaf}",
+                docs_file=self.CONFIG_PATH,
+            )
+
+        # --- internal: boundary flux of the real-time EFIT, its time base, Bt and Ip ---
+        for name, node in BOUNDARY_FLUX_NODES.items():
+            self.specs[f"summary._efitrt_{name.lower()}"] = IDSEntrySpec(
+                stage=RequirementStage.DIRECT,
+                static_requirements=[Requirement(node, 0, REALTIME_EFIT_TREE)],
+                ids_path=f"summary._efitrt_{name.lower()}",
+                docs_file=self.CONFIG_PATH,
+            )
+
+        # --- public: summary.global_quantities.v_loop.value / .time ---
+        for leaf, compose in (("value", self._compose_v_loop_value), ("time", self._compose_v_loop_time)):
+            self.specs[f"summary.global_quantities.v_loop.{leaf}"] = IDSEntrySpec(
+                stage=RequirementStage.COMPUTED,
+                depends_on=[f"summary._efitrt_{name.lower()}" for name in BOUNDARY_FLUX_NODES],
+                compose=compose,
+                ids_path=f"summary.global_quantities.v_loop.{leaf}",
+                docs_file=self.CONFIG_PATH,
+            )
+
     def _build_power_specs(self, ids_prefix: str, signal: _PowerSignal):
         """Register the value/time pair of one power balance term.
 
@@ -283,6 +350,90 @@ class SummaryMapper(IDSMapper):
             raw_data[self._power_time_requirement(signal, shot).as_key()], dtype=float
         ).reshape(-1)
         return times[self._finite_mask(shot, raw_data, signal)] / 1e3
+
+    def _li3_mask(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Samples of the real-time li_3 that both leaves keep.
+
+        The real-time EFIT writes li_3 = 0 for a slice it did not reconstruct (before
+        breakdown and after the plasma is gone), so non-positive values are dropped
+        along with non-finite ones. Large values during the current quench are kept:
+        they are the reconstruction's answer, not a missing one.
+
+        Raises:
+            ValueError: If li_3 and ATIME have different lengths.
+        """
+        li3 = np.asarray(raw_data[Requirement(LI3_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        times = np.asarray(raw_data[Requirement(LI3_TIME_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        li3, times = li3.reshape(-1), times.reshape(-1)
+        if li3.shape != times.shape:
+            raise ValueError(
+                f"{LI3_NODE} has {li3.size} samples but its time base {LI3_TIME_NODE} has {times.size}. "
+                f"The two cannot be paired, so li cannot be mapped for shot {shot}."
+            )
+        return np.isfinite(li3) & (li3 > 0) & np.isfinite(times)
+
+    def _compose_li_value(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the internal inductance li_3 (dimensionless) of the real-time EFIT."""
+        li3 = np.asarray(raw_data[Requirement(LI3_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        return li3.reshape(-1)[self._li3_mask(shot, raw_data)]
+
+    def _compose_li_time(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the time base of li_3 in s (ATIME is stored in ms)."""
+        times = np.asarray(raw_data[Requirement(LI3_TIME_NODE, shot, REALTIME_EFIT_TREE).as_key()], dtype=float)
+        return times.reshape(-1)[self._li3_mask(shot, raw_data)] / 1e3
+
+    def _boundary_flux(self, shot: int, raw_data: dict) -> Tuple[np.ndarray, np.ndarray]:
+        """Boundary flux of the real-time EFIT in COCOS 11 (Wb) and its time base (s).
+
+        The real-time EFIT writes SSIBRY = 0 for a slice whose boundary it did not
+        reconstruct (after the plasma is lost, while CPASMA is still non-zero), so
+        exact zeros are dropped along with non-finite samples: a step to zero would
+        turn into a loop voltage of tens of volts.
+
+        EFIT stores the flux in COCOS 1, 3, 5 or 7 depending on the signs of Bt and Ip,
+        which psi_boundary's PSI transform resolves: psi_boundary (COCOS 11) =
+        2 pi sign(Ip) SSIBRY.
+
+        Raises:
+            ValueError: If SSIBRY and GTIME have different lengths, or the kept time
+                base is not strictly increasing or has fewer than two samples.
+        """
+        raw = {
+            name: np.asarray(raw_data[Requirement(node, shot, REALTIME_EFIT_TREE).as_key()], dtype=float).reshape(-1)
+            for name, node in BOUNDARY_FLUX_NODES.items()
+        }
+        ssibry, gtime = raw["SSIBRY"], raw["GTIME"]
+        if ssibry.shape != gtime.shape:
+            raise ValueError(
+                f"{BOUNDARY_FLUX_NODES['SSIBRY']} has {ssibry.size} samples but its time base "
+                f"{BOUNDARY_FLUX_NODES['GTIME']} has {gtime.size}. The two cannot be paired, so v_loop "
+                f"cannot be mapped for shot {shot}."
+            )
+        keep = np.isfinite(ssibry) & (ssibry != 0) & np.isfinite(gtime)
+        time = gtime[keep] / 1e3
+        if time.size < 2 or np.any(np.diff(time) <= 0):
+            raise ValueError(
+                f"The time base of the reconstructed boundary flux of shot {shot} has {time.size} samples "
+                f"and is not strictly increasing with at least two of them, so it cannot be differentiated."
+            )
+        psi_boundary = apply_cocos_transform(ssibry[keep], raw["BCENTR"], raw["CPASMA"], BOUNDARY_FLUX_COCOS_PATH)
+        return psi_boundary, time
+
+    def _compose_v_loop_value(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the surface loop voltage in V: the time derivative of the boundary flux.
+
+        In COCOS 11 this is v_loop = d psi_boundary / dt, with the sign of Ip in a flat
+        top, as the IMAS definition asks (positive drives positive current). EFIT01
+        computes its AEQDSK.VSURF the same way. np.gradient takes second-order central
+        differences on the uneven GTIME spacing; the result is noisy sample to sample,
+        but its average over a window telescopes to the flux change across it.
+        """
+        psi_boundary, time = self._boundary_flux(shot, raw_data)
+        return np.gradient(psi_boundary, time)
+
+    def _compose_v_loop_time(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the time base of v_loop in s (GTIME is stored in ms)."""
+        return self._boundary_flux(shot, raw_data)[1]
 
     def _compose_tau_energy_value(self, shot: int, raw_data: dict) -> np.ndarray:
         """

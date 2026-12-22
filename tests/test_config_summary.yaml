@@ -21,6 +21,10 @@ skip_fields:
   heating_current_drive.power_launched_nbi.time: "summary IDS is derived in OMAS, not read from MDSplus"
   heating_current_drive.power_launched_ec.value: "summary IDS is derived in OMAS, not read from MDSplus"
   heating_current_drive.power_launched_ec.time: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.li.value: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.li.time: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.v_loop.value: "summary IDS is derived in OMAS, not read from MDSplus"
+  global_quantities.v_loop.time: "summary IDS is derived in OMAS, not read from MDSplus"
 
 # Requirement validation settings
 requirement_validation:
