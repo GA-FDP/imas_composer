@@ -155,11 +155,11 @@ class CoreProfilesZipfitMapper(IDSMapper):
         # Internal dependencies - DIRECT stage
         # ============================================================
 
-        # Common time basis from EFIT01 (seconds, already divided by 1000 in TDI)
+        # Common time basis from EFIT01 (milliseconds)
         self.specs["core_profiles._gtime"] = IDSEntrySpec(
             stage=RequirementStage.DIRECT,
             static_requirements=[
-                Requirement(f'{self._geqdsk_node}.GTIME/1000.', 0, self.efit_tree)
+                Requirement(f'{self._geqdsk_node}.GTIME', 0, self.efit_tree)
             ],
             ids_path="core_profiles._gtime",
             docs_file=self.DOCS_PATH
@@ -771,13 +771,10 @@ class CoreProfilesZipfitMapper(IDSMapper):
 
     def _get_unified_time(self, shot: int, raw_data: Dict[str, Any]) -> np.ndarray:
         """
-        Return the common time basis from EFIT01 GTIME (already in seconds).
-
-        GTIME is fetched as \\EFIT01::TOP.RESULTS.GEQDSK.GTIME/1000. so no
-        unit conversion is needed here.
+        Return the common time basis from EFIT01 GTIME, converted from ms to s.
         """
-        gtime_key = Requirement(f'{self._geqdsk_node}.GTIME/1000.', shot, self.efit_tree).as_key()
-        return raw_data[gtime_key]
+        gtime_key = Requirement(f'{self._geqdsk_node}.GTIME', shot, self.efit_tree).as_key()
+        return np.asarray(raw_data[gtime_key], dtype=float) / 1e3
 
     def _compose_ion_temperature(self, shot: int, raw_data: Dict[str, Any]) -> ak.Array:
         """

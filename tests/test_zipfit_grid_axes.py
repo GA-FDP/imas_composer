@@ -122,8 +122,8 @@ def test_psi_matches_the_equilibrium_ids(grid, equilibrium_profiles):
     any disagreement points at the tree, the denormalization or the COCOS factor.
     """
     # Same GTIME node, but equilibrium converts ms->s on the float32 array while
-    # core_profiles divides inside the TDI expression, so the two differ by float32
-    # rounding. Only the slice correspondence matters here.
+    # core_profiles converts in float64, so the two differ by float32 rounding.
+    # Only the slice correspondence matters here.
     np.testing.assert_allclose(
         equilibrium_profiles[EQ_TIME], grid[CORE_PROFILES_TIME], rtol=1e-6, atol=0.0,
         err_msg="equilibrium and core_profiles are not on the same EFIT01 GTIME base",
