@@ -40,6 +40,11 @@ CHANNEL_R = np.array([1.7, 1.9, 2.1])
 CHANNEL_Z = np.array([0.0, 0.05, -0.05])
 # A1..A6 of channel c are (k + 1) * 10 ** c, so every coefficient of every channel is distinct
 COEFFICIENTS = {f'A{k + 1}GAM': (k + 1) * 10.0 ** np.arange(3) for k in range(6)}
+# The same in the order of the IMAS DD, (n_channels, 9): numerator B_Z, B_R, B_phi, E_R; denominator
+# B_Z, B_R, B_phi, E_R, E_Z (Rice 1999, eq. 2)
+IMAS_COEFFICIENTS = np.array([[1, 0, 0, 5, 4, 3, 2, np.nan, 6]]) * 10.0 ** np.arange(3)[:, None]
+# netCDF fill value EFIT writes into every MEASUREMENTS node of a slice it did not write
+FILL = 9.96920997e36
 
 
 def static(row: np.ndarray) -> np.ndarray:
@@ -51,6 +56,13 @@ RAW_NODES = {
     'RRGAM': static(CHANNEL_R), 'ZZGAM': static(CHANNEL_Z),
     **{node: static(values) for node, values in COEFFICIENTS.items()},
 }
+
+
+def with_unwritten_slice(nodes: dict = RAW_NODES) -> dict:
+    """The nodes with a third slice at 300 ms that EFIT did not write: the fill value everywhere."""
+    filled = {node: np.vstack([values, np.full((1, values.shape[1]), FILL)])
+              for node, values in nodes.items() if node != 'MTIME'}
+    return {'MTIME': np.append(nodes['MTIME'], 300.0), **filled}
 
 
 def raw_data(nodes: dict = RAW_NODES) -> dict:
@@ -124,13 +136,51 @@ def test_geometry_is_one_entry_per_channel(composer, path, expected):
 
 
 def test_coefficients_follow_the_imas_order(composer):
-    """numerator B_Z, B_R, B_phi, E_R; denominator B_Z, B_R, B_phi, E_R, E_Z (Rice 1999, eq. 2)."""
-    a1, a2, a3, a4, a5, a6 = 1, 2, 3, 4, 5, 6
-    expected = np.array([[a1, 0, 0, a5, a4, a3, a2, np.nan, a6]]) * 10.0 ** np.arange(3)[:, None]
     coefficients = compose(composer, 'mse.channel.active_spatial_resolution.geometric_coefficients')
 
     assert coefficients.shape == (3, 1, 9)
-    np.testing.assert_array_equal(coefficients[:, 0, :], expected)
+    np.testing.assert_array_equal(coefficients[:, 0, :], IMAS_COEFFICIENTS)
+
+
+@pytest.mark.parametrize('path, expected', [
+    ('mse.channel.active_spatial_resolution.time', [[0.1]] * 3),
+    ('mse.channel.active_spatial_resolution.centre.r', CHANNEL_R[:, None]),
+    ('mse.channel.active_spatial_resolution.centre.z', CHANNEL_Z[:, None]),
+    ('mse.channel.active_spatial_resolution.geometric_coefficients', IMAS_COEFFICIENTS[:, None, :]),
+])
+def test_geometry_skips_a_slice_efit_did_not_write(composer, path, expected):
+    np.testing.assert_array_equal(compose(composer, path, with_unwritten_slice()), expected)
+
+
+@pytest.mark.parametrize('path, unwritten', [
+    ('mse.channel.polarisation_angle.data', np.nan),
+    ('mse.channel.polarisation_angle.data_error_upper', np.nan),
+    ('mse.channel.polarisation_angle.validity_timed', -2),
+])
+def test_a_slice_efit_did_not_write_is_masked(composer, path, unwritten):
+    """arctan(fill) would be pi / 2 with an uncertainty of 1e-38: it must not look like a measurement."""
+    values = compose(composer, path, with_unwritten_slice())
+
+    assert values.shape == (3, 3)
+    np.testing.assert_array_equal(values[:, 2], [unwritten] * 3)
+    np.testing.assert_array_equal(values[:, :2], compose(composer, path))
+
+
+def test_a_channel_without_geometry_on_every_slice_is_nan(composer):
+    nodes = dict(RAW_NODES)
+    nodes['ZZGAM'] = RAW_NODES['ZZGAM'].copy()
+    nodes['ZZGAM'][:, 1] = FILL
+
+    centre_z = compose(composer, 'mse.channel.active_spatial_resolution.centre.z', nodes)
+
+    np.testing.assert_array_equal(centre_z[:, 0], [0.0, np.nan, -0.05])
+
+
+def test_geometry_without_any_written_slice_raises(composer):
+    nodes = dict(RAW_NODES)
+    nodes['RRGAM'] = np.full_like(RAW_NODES['RRGAM'], FILL)
+    with pytest.raises(ValueError, match='fill value on every slice'):
+        compose(composer, 'mse.channel.active_spatial_resolution.centre.r', nodes)
 
 
 @pytest.mark.parametrize('node, path', [
