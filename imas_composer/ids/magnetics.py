@@ -496,6 +496,14 @@ class MagneticsMapper(IDSMapper):
             docs_file=self.CONFIG_PATH
         )
 
+        self.specs["magnetics.b_field_pol_probe.field.error"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=["magnetics._bpol_data", "magnetics._bpol_time", "magnetics._bpol_header", "magnetics._comp_data", "magnetics._comp_time"],
+            compose=self._compose_bpol_field_error,
+            ids_path="magnetics.b_field_pol_probe.field.error",
+            docs_file=self.CONFIG_PATH
+        )
+
         self.specs["magnetics.b_field_pol_probe.field.data_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=["magnetics._bpol_data", "magnetics._bpol_time", "magnetics._bpol_header", "magnetics._comp_data", "magnetics._comp_time"],
@@ -594,6 +602,14 @@ class MagneticsMapper(IDSMapper):
             depends_on=["magnetics._floop_data"],
             compose=self._compose_floop_flux_validity,
             ids_path="magnetics.flux_loop.flux.validity",
+            docs_file=self.CONFIG_PATH
+        )
+
+        self.specs["magnetics.flux_loop.flux.error"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=["magnetics._floop_data", "magnetics._floop_time", "magnetics._floop_header", "magnetics._comp_data", "magnetics._comp_time", "magnetics._ip_data", "magnetics._ip_time"],
+            compose=self._compose_floop_flux_error,
+            ids_path="magnetics.flux_loop.flux.error",
             docs_file=self.CONFIG_PATH
         )
 
@@ -913,15 +929,17 @@ class MagneticsMapper(IDSMapper):
             result.append(-2 if data_missing or weight_invalid else 0)
         return np.array(result, dtype=int)
 
-    def _compose_bpol_field_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+    def _compose_bpol_field_error(self, shot: int, raw_data: dict) -> ak.Array:
         """
-        Compute uncertainty for b_field_pol_probe channels.
+        Compute uncertainty components for b_field_pol_probe channels, shape (2, n_time) per probe.
 
-        From OMAS: max(abs(header[3]*header[4]) * ones(nt) * 10.0, 0.03 * abs(compensated_data))
+        Element 0: statistical uncertainty, digitizer noise abs(header[3]*header[4]) * ones(nt) * 10.0
+        Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
+                   compensation error)
         where header is the ptdata rarray for the probe pointname.
-        Returns 1e30 array for channels with invalid data or fitweight < 0.5.
-        rel_error uses compensated data (matching OMAS which computes uncertainty after compensation).
-        Returns ragged awkward array of shape (n_probes, n_time).
+        OMAS and EFIT combine the two by fmax; this keeps them separate.
+        Both components are inf for channels with invalid data or fitweight < 0.5.
+        Returns ragged awkward array of shape (n_probes, 2, n_time).
         """
         probes = self._load_probes(shot)
         weights = self._load_fitweights(shot, 'fwtmp2')
@@ -934,15 +952,24 @@ class MagneticsMapper(IDSMapper):
             data_missing = nt <= 1
             weight_invalid = k < len(weights) and weights[k] < 0.5
             if data_missing or weight_invalid:
-                result.append(np.inf * np.ones(nt))
+                result.append(np.full((2, nt), np.inf))
             else:
                 time_s = raw_data[key]['times'] / 1000.0
                 compensated = self._apply_compensation(corrections, shot, raw_data, p['identifier'], data, time_s)
                 header = raw_data[key]['rarray']
                 digi_error = np.abs(header[3] * header[4]) * np.ones(nt) * 10.0
                 rel_error = 0.03 * np.abs(compensated)
-                result.append(np.fmax(digi_error, rel_error))
+                result.append(np.stack([digi_error, rel_error]))
         return ak.Array(result)
+
+    def _compose_bpol_field_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+        """
+        Compute total uncertainty for b_field_pol_probe channels: the sum of the components of field.error.
+
+        Differs from OMAS, which takes the fmax of the components.
+        Returns ragged awkward array of shape (n_probes, n_time).
+        """
+        return ak.sum(self._compose_bpol_field_error(shot, raw_data), axis=1)
 
     def _compose_floop_flux_data(self, shot: int, raw_data: dict) -> ak.Array:
         """
@@ -1011,19 +1038,21 @@ class MagneticsMapper(IDSMapper):
             result.append(-2 if data_missing or weight_invalid else 0)
         return np.array(result, dtype=int)
 
-    def _compose_floop_flux_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+    def _compose_floop_flux_error(self, shot: int, raw_data: dict) -> ak.Array:
         """
-        Compute uncertainty for flux_loop channels with differential-to-total error propagation.
+        Compute uncertainty components for flux_loop channels, shape (3, n_time) per loop.
 
-        From OMAS magnetics_floops_data (store_differential=False, nref=0):
-          1. Per-loop uncertainty: max(digi_error, rel_error, position_error)
-               digi_error = 10 * abs(header[3]*header[4]) * ones(nt)
-               rel_error  = 0.03 * abs(compensated_data)
-               position_error = 1e-9 * position.r * abs(Ip)
-          2. Invalid channels (data missing or fitweight < 0.5): 1e30
-          3. Propagate reference loop (index 0) uncertainty into all other valid loops:
-             data_error_upper[k] = sqrt(uncertainty[k]^2 + ref_uncertainty^2)
-        Returns ragged awkward array of shape (n_loops, n_time).
+        Element 0: statistical uncertainty, digitizer noise 10 * abs(header[3]*header[4]) * ones(nt)
+        Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
+                   compensation error)
+        Element 2: systematic uncertainty, flux loop position error 1e-9 * position.r * abs(Ip)
+
+        From OMAS magnetics_floops_data (store_differential=False, nref=0), which combines the
+        components by fmax; this keeps them separate:
+          1. All components are inf for invalid channels (data missing or fitweight < 0.5)
+          2. Propagate the reference loop (index 0) uncertainty into all other valid loops,
+             component by component: error[k][i] = sqrt(error[k][i]^2 + error[0][i]^2)
+        Returns ragged awkward array of shape (n_loops, 3, n_time).
         """
         loops = self._load_flux_loops(shot)
         weights = self._load_fitweights(shot, 'fwtsi')
@@ -1039,7 +1068,7 @@ class MagneticsMapper(IDSMapper):
             data_missing = nt <= 1
             weight_invalid = k < len(weights) and weights[k] < 0.5
             if data_missing or weight_invalid:
-                result.append(np.inf * np.ones(nt))
+                result.append(np.full((3, nt), np.inf))
             else:
                 compensated = self._apply_compensation(corrections, shot, raw_data, f['identifier'], data, time_s)
                 header = raw_data[key]['rarray']
@@ -1051,24 +1080,33 @@ class MagneticsMapper(IDSMapper):
                             np.ravel(raw_data[ip_key]['data']), left=0.0, right=0.0)
                 position_r = f['position'][0]['r']
                 position_error = 1.e-9 * position_r * np.abs(Ip)
-                result.append(np.fmax.reduce([digi_error, rel_error, position_error]))
+                result.append(np.stack([digi_error, rel_error, position_error]))
             all_time.append(time_s)
 
         # Error propagation from differential-to-total conversion: add ref loop uncertainty in quadrature
-        ref_uncertainty = np.asarray(result[0])
+        ref_uncertainty = result[0]
         ref_time = np.asarray(all_time[0])
         for k in range(1, len(loops)):
-            err_k = np.asarray(result[k])
-            if len(err_k) < 2:
+            err_k = result[k]
+            if err_k.shape[1] < 2:
                 continue
-            elif len(err_k) == len(ref_uncertainty):
+            elif err_k.shape[1] == ref_uncertainty.shape[1]:
                 result[k] = np.sqrt(err_k**2 + ref_uncertainty**2)
             else:
                 time_k = np.asarray(all_time[k])
-                ref_un_interp = np.interp(time_k, ref_time,
-                                          ref_uncertainty, left=0.0, right=0.0)
+                ref_un_interp = np.stack([np.interp(time_k, ref_time, ref_component, left=0.0, right=0.0)
+                                          for ref_component in ref_uncertainty])
                 result[k] = np.sqrt(err_k**2 + ref_un_interp**2)
         return ak.Array(result)
+
+    def _compose_floop_flux_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+        """
+        Compute total uncertainty for flux_loop channels: the sum of the components of flux.error.
+
+        Differs from OMAS, which takes the fmax of the components before the reference loop propagation.
+        Returns ragged awkward array of shape (n_loops, n_time).
+        """
+        return ak.sum(self._compose_floop_flux_error(shot, raw_data), axis=1)
 
     def _compose_floop_voltage_data(self, shot: int, raw_data: dict) -> ak.Array:
         """

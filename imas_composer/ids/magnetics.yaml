@@ -24,6 +24,9 @@ fields:
   - b_field_pol_probe.field.data
   - b_field_pol_probe.field.time
   - b_field_pol_probe.field.validity
+  # error is not yet an IMAS field (proposed in IMAS-Data-Dictionary#195 as a decomposition of data_error_upper):
+  # element 0 is the statistical (digitizer) error, every further element a systematic error, and data_error_upper is their sum
+  - b_field_pol_probe.field.error
   - b_field_pol_probe.field.data_error_upper
   # flux_loop: hardware geometry (from mhdin_ods.json)
   - flux_loop.identifier
@@ -35,6 +38,9 @@ fields:
   - flux_loop.flux.data
   - flux_loop.flux.time
   - flux_loop.flux.validity
+  # error is not yet an IMAS field (proposed in IMAS-Data-Dictionary#195 as a decomposition of data_error_upper):
+  # element 0 is the statistical (digitizer) error, every further element a systematic error, and data_error_upper is their sum
+  - flux_loop.flux.error
   - flux_loop.flux.data_error_upper
   # flux_loop: loop voltage (from MDSplus VLOOP ptdata; empty for loops without a VLOOP signal)
   - flux_loop.voltage.data
