@@ -47,7 +47,7 @@ def test_error_annotations_match_components(composer, test_shot):
              'magnetics.b_field_pol_probe.field.error_description', 'magnetics.b_field_pol_probe.field.data',
              'magnetics.b_field_pol_probe.field.validity', 'magnetics.flux_loop.flux.error',
              'magnetics.flux_loop.flux.error_type', 'magnetics.flux_loop.flux.error_description',
-             'magnetics.flux_loop.flux.data', 'magnetics.flux_loop.flux.time',
+             'magnetics.flux_loop.flux.data', 'magnetics.flux_loop.flux.time', 'magnetics.flux_loop.flux.validity',
              'magnetics.flux_loop.position.r', 'magnetics.ip.data', 'magnetics.ip.time']
     out = resolve_and_compose(composer, paths, test_shot)
     for k, valid in enumerate(out['magnetics.b_field_pol_probe.field.validity']):
@@ -83,19 +83,13 @@ def test_error_annotations_match_components(composer, test_shot):
 
 
 def test_floop_error_components_match_omas(composer, omas_data, test_shot):
-    """OMAS data_error_upper of each flux loop is rebuilt from its error components.
+    """OMAS data_error_upper of each flux loop is the fmax of its error components.
 
-    OMAS adds fmax of the reference loop (index 0) components in quadrature to fmax of the
-    components of loop k; composer serves the components of each loop without that propagation.
+    Neither OMAS nor composer propagates the uncertainty of the reference loop (index 0) into the other loops.
     """
     error = resolve_and_compose(composer, 'magnetics.flux_loop.flux.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
-    ref = error[0].to_numpy()
-    np.testing.assert_allclose(np.fmax.reduce(ref), ods['magnetics.flux_loop.0.flux.data_error_upper'],
-                               rtol=1e-10, err_msg='reference loop')
-    for k in range(1, len(error)):
-        err_k = error[k].to_numpy()
-        assert err_k.shape == ref.shape, f'loop {k} is not on the reference loop time base'
-        expected = np.sqrt(np.fmax.reduce(err_k)**2 + np.fmax.reduce(ref)**2)
-        np.testing.assert_allclose(expected, ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
+    for k in range(len(error)):
+        np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
+                                   ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
                                    rtol=1e-10, err_msg=f'loop {k}')

@@ -1097,7 +1097,7 @@ class MagneticsMapper(IDSMapper):
         components by fmax; this keeps them separate. All components are inf for invalid channels
         (data missing or fitweight < 0.5).
 
-        Unlike OMAS, the uncertainty of the reference loop (index 0) is not propagated into the
+        As in OMAS, the uncertainty of the reference loop (index 0) is not propagated into the
         other loops. flux.data adds the reference loop to every differential loop, a normalization
         common to all loops: its error is one offset shared by them, not an independent error of each,
         and a consumer that fits the reference offset (IDA, EFIT) absorbs it. Each loop carries the
@@ -1136,7 +1136,7 @@ class MagneticsMapper(IDSMapper):
         """
         Compute total uncertainty for flux_loop channels: the sum of the components of flux.error.
 
-        Differs from OMAS, which takes the fmax of the components and adds the reference loop's in quadrature.
+        Differs from OMAS, which takes the fmax of the components.
         Returns ragged awkward array of shape (n_loops, n_time).
         """
         return ak.sum(self._compose_floop_flux_error(shot, raw_data), axis=1)
