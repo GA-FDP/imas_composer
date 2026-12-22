@@ -1102,10 +1102,14 @@ class MagneticsMapper(IDSMapper):
         FLOOP_ERROR_DESCRIPTIONS), which must follow the order stacked here.
 
         From OMAS magnetics_floops_data (store_differential=False, nref=0), which combines the
-        components by fmax; this keeps them separate:
-          1. All components are inf for invalid channels (data missing or fitweight < 0.5)
-          2. Propagate the reference loop (index 0) uncertainty into all other valid loops,
-             component by component: error[k][i] = sqrt(error[k][i]^2 + error[0][i]^2)
+        components by fmax; this keeps them separate. All components are inf for invalid channels
+        (data missing or fitweight < 0.5).
+
+        Unlike OMAS, the uncertainty of the reference loop (index 0) is not propagated into the
+        other loops. flux.data adds the reference loop to every differential loop, a normalization
+        common to all loops: its error is one offset shared by them, not an independent error of each,
+        and a consumer that fits the reference offset (IDA, EFIT) absorbs it. Each loop carries the
+        terms of its own measurement, the reference loop its own.
         Returns ragged awkward array of shape (n_loops, 3, n_time).
         """
         loops = self._load_flux_loops(shot)
@@ -1113,7 +1117,6 @@ class MagneticsMapper(IDSMapper):
         corrections = self._get_comp_corrections(shot)
 
         result = []
-        all_time = []
         for k, f in enumerate(loops):
             key = Requirement(f["identifier"], shot, "__ptdata__").as_key()
             data = raw_data[key]['data'] * -2 * np.pi # COCOS transformation
@@ -1135,29 +1138,13 @@ class MagneticsMapper(IDSMapper):
                 position_r = f['position'][0]['r']
                 position_error = 1.e-9 * position_r * np.abs(Ip)
                 result.append(np.stack([digi_error, rel_error, position_error]))
-            all_time.append(time_s)
-
-        # Error propagation from differential-to-total conversion: add ref loop uncertainty in quadrature
-        ref_uncertainty = result[0]
-        ref_time = np.asarray(all_time[0])
-        for k in range(1, len(loops)):
-            err_k = result[k]
-            if err_k.shape[1] < 2:
-                continue
-            elif err_k.shape[1] == ref_uncertainty.shape[1]:
-                result[k] = np.sqrt(err_k**2 + ref_uncertainty**2)
-            else:
-                time_k = np.asarray(all_time[k])
-                ref_un_interp = np.stack([np.interp(time_k, ref_time, ref_component, left=0.0, right=0.0)
-                                          for ref_component in ref_uncertainty])
-                result[k] = np.sqrt(err_k**2 + ref_un_interp**2)
         return ak.Array(result)
 
     def _compose_floop_flux_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
         """
         Compute total uncertainty for flux_loop channels: the sum of the components of flux.error.
 
-        Differs from OMAS, which takes the fmax of the components before the reference loop propagation.
+        Differs from OMAS, which takes the fmax of the components and adds the reference loop's in quadrature.
         Returns ragged awkward array of shape (n_loops, n_time).
         """
         return ak.sum(self._compose_floop_flux_error(shot, raw_data), axis=1)

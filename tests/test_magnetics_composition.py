@@ -40,7 +40,8 @@ def test_error_annotations_match_components(composer, test_shot):
     """Each error component found through error_description is the term it names, with its error_type.
 
     fmax in the OMAS comparisons is symmetric in the components, so it cannot catch a mislabelled one.
-    The flux loop check uses the reference loop, which carries no propagated uncertainty.
+    The compensation term of a flux loop is that of its own differential flux, flux.data minus the
+    reference loop (index 0) that flux.data adds; the reference loop's is that of its own flux.
     """
     paths = ['magnetics.b_field_pol_probe.field.error', 'magnetics.b_field_pol_probe.field.error_type',
              'magnetics.b_field_pol_probe.field.error_description', 'magnetics.b_field_pol_probe.field.data',
@@ -60,27 +61,32 @@ def test_error_annotations_match_components(composer, test_shot):
         np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1),
                                    0.03 * np.abs(out['magnetics.b_field_pol_probe.field.data'][k].to_numpy()),
                                    rtol=1e-12, err_msg=f'probe {k}: compensation error')
-    annotated = (out['magnetics.flux_loop.flux.error'][0].to_numpy(),
-                 out['magnetics.flux_loop.flux.error_type'][0],
-                 out['magnetics.flux_loop.flux.error_description'][0])
-    digitizer = _error_component(*annotated, 'digitizer', 0)
-    assert np.all(digitizer == digitizer[0]), 'reference loop: digitizer error is not constant'
-    np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1),
-                               0.03 * np.abs(out['magnetics.flux_loop.flux.data'][0].to_numpy()),
-                               rtol=1e-12, err_msg='reference loop: compensation error')
-    ip = np.interp(out['magnetics.flux_loop.flux.time'][0].to_numpy(), out['magnetics.ip.time'][0].to_numpy(),
-                   out['magnetics.ip.data'][0].to_numpy(), left=0.0, right=0.0)
-    np.testing.assert_allclose(_error_component(*annotated, 'position', 1),
-                               1e-9 * out['magnetics.flux_loop.position.r'][0][0] * np.abs(ip),
-                               rtol=1e-12, err_msg='reference loop: position error')
+    reference = out['magnetics.flux_loop.flux.data'][0].to_numpy()
+    for k, valid in enumerate(out['magnetics.flux_loop.flux.validity']):
+        if valid != 0:
+            continue
+        annotated = (out['magnetics.flux_loop.flux.error'][k].to_numpy(),
+                     out['magnetics.flux_loop.flux.error_type'][k],
+                     out['magnetics.flux_loop.flux.error_description'][k])
+        digitizer = _error_component(*annotated, 'digitizer', 0)
+        assert np.all(digitizer == digitizer[0]), f'loop {k}: digitizer error is not constant'
+        flux = out['magnetics.flux_loop.flux.data'][k].to_numpy()
+        own_flux = flux if k == 0 else flux - reference
+        assert own_flux.shape == reference.shape, f'loop {k} is not on the reference loop time base'
+        np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1), 0.03 * np.abs(own_flux),
+                                   rtol=1e-12, atol=1e-12, err_msg=f'loop {k}: compensation error')
+        ip = np.interp(out['magnetics.flux_loop.flux.time'][k].to_numpy(), out['magnetics.ip.time'][0].to_numpy(),
+                       out['magnetics.ip.data'][0].to_numpy(), left=0.0, right=0.0)
+        np.testing.assert_allclose(_error_component(*annotated, 'position', 1),
+                                   1e-9 * out['magnetics.flux_loop.position.r'][k][0] * np.abs(ip),
+                                   rtol=1e-12, err_msg=f'loop {k}: position error')
 
 
 def test_floop_error_components_match_omas(composer, omas_data, test_shot):
     """OMAS data_error_upper of each flux loop is rebuilt from its error components.
 
-    OMAS propagates fmax of the reference loop (index 0) components in quadrature into fmax of
-    the components of loop k; composer propagates per component, so the components of loop k
-    before propagation are sqrt(error[k]^2 - error[0]^2).
+    OMAS adds fmax of the reference loop (index 0) components in quadrature to fmax of the
+    components of loop k; composer serves the components of each loop without that propagation.
     """
     error = resolve_and_compose(composer, 'magnetics.flux_loop.flux.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
@@ -90,7 +96,6 @@ def test_floop_error_components_match_omas(composer, omas_data, test_shot):
     for k in range(1, len(error)):
         err_k = error[k].to_numpy()
         assert err_k.shape == ref.shape, f'loop {k} is not on the reference loop time base'
-        unpropagated = np.sqrt(err_k**2 - ref**2)
-        expected = np.sqrt(np.fmax.reduce(unpropagated)**2 + np.fmax.reduce(ref)**2)
+        expected = np.sqrt(np.fmax.reduce(err_k)**2 + np.fmax.reduce(ref)**2)
         np.testing.assert_allclose(expected, ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
-                                   rtol=1e-9, err_msg=f'loop {k}')
+                                   rtol=1e-10, err_msg=f'loop {k}')
