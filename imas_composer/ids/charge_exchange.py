@@ -126,9 +126,9 @@ class ChargeExchangeMapper(IDSMapper):
         return f'\\IONS::TOP.CER.{self.analysis_type}.{sub}.CHANNEL{ch:02d}.{new_node}'
 
     def _cer_time_path(self, sub: str, ch: int, node: str) -> str:
-        """MDSplus dim_of expression for CER channel node time (returns seconds)."""
+        """MDSplus dim_of expression for CER channel node time (returns milliseconds)."""
         new_node = self._handle_ROTC(sub, node)
-        return f'dim_of({self._cer_path(sub, ch, new_node)}, 0)/1000'
+        return f'dim_of({self._cer_path(sub, ch, new_node)}, 0)'
 
     def _lineid_path(self, sub: str, ch: int) -> str:
         """MDSplus path for a channel's spectral line identification, e.g. 'C VI 8-7'.
@@ -142,16 +142,16 @@ class ChargeExchangeMapper(IDSMapper):
         return f'\\IONS::TOP.IMPDENS.{self.analysis_type}.ZEFF'
     
     def _zeff_time_path(self) -> str:
-        """MDSplus dim_of for ZEFF time axis (seconds)."""
-        return f'dim_of({self._zeff_path()}, 0)/1000'
+        """MDSplus dim_of for ZEFF time axis (milliseconds)."""
+        return f'dim_of({self._zeff_path()}, 0)'
 
     def _concen_path(self) -> str:
         """MDSplus path for bulk CONCEN (ion fraction) data — flattened array covering all channels."""
         return f'\\IONS::TOP.IMPDENS.{self.analysis_type}.CONCEN'
 
     def _concen_time_path(self) -> str:
-        """MDSplus dim_of for CONCEN time axis (seconds)."""
-        return f'dim_of({self._concen_path()}, 0)/1000'
+        """MDSplus dim_of for CONCEN time axis (milliseconds)."""
+        return f'dim_of({self._concen_path()}, 0)'
 
     def _concen_err_path(self) -> str:
         """MDSplus path for bulk CONCEN_ERR (ion fraction uncertainty) — flattened array covering all channels."""
@@ -162,8 +162,8 @@ class ChargeExchangeMapper(IDSMapper):
         return f'\\IONS::TOP.IMPDENS.{self.analysis_type}.IMPDENS'
 
     def _impdens_time_path(self) -> str:
-        """MDSplus dim_of for IMPDENS time axis (seconds)."""
-        return f'dim_of({self._impdens_path()}, 0)/1000'
+        """MDSplus dim_of for IMPDENS time axis (milliseconds)."""
+        return f'dim_of({self._impdens_path()}, 0)'
 
     def _impdens_err_path(self) -> str:
         """MDSplus path for bulk ERR_IMPDENS (ion density uncertainty) — flattened array covering all channels."""
@@ -877,7 +877,7 @@ class ChargeExchangeMapper(IDSMapper):
         result = []
         for sub, ch in active:
             val = self._lookup(raw_data, shot, self._cer_time_path(sub, ch, 'TEMP'))
-            result.append(np.atleast_1d(val) if val is not None else np.array([]))
+            result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
         return ak.Array(result)[:, None,...]
 
     def _compose_velocity_data(self, shot: int, raw_data: dict) -> ak.Array:
@@ -937,7 +937,7 @@ class ChargeExchangeMapper(IDSMapper):
         result = []
         for sub, ch in active:
             val = self._lookup(raw_data, shot, self._cer_time_path(sub, ch, 'ROTC'))
-            result.append(np.atleast_1d(val) if val is not None else np.array([]))
+            result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
         return ak.Array(result)[:, None,...]
 
     def _compose_n_i_over_n_e_data(self, shot: int, raw_data: dict) -> ak.Array:
@@ -972,7 +972,7 @@ class ChargeExchangeMapper(IDSMapper):
         for sub, ch in active:
             ich = array_order.index(f'{sub[0:4]}{ch}')
             ind = slice(indices[ich],indices[ich+1])
-            val = np.atleast_1d(concen_time[ind])
+            val = np.atleast_1d(concen_time[ind]).astype(float) / 1000.0
             result.append(val if len(val) > 0 else np.array([]))
         return ak.Array(result)[:, None,...]
 
@@ -1024,7 +1024,7 @@ class ChargeExchangeMapper(IDSMapper):
         for sub, ch in active:
             ich = array_order.index(f'{sub[0:4]}{ch}')
             ind = slice(indices[ich], indices[ich+1])
-            val = np.atleast_1d(impdens_time[ind])
+            val = np.atleast_1d(impdens_time[ind]).astype(float) / 1000.0
             result.append(val if len(val) > 0 else np.array([]))
         return ak.Array(result)[:, None,...]
 
@@ -1077,7 +1077,7 @@ class ChargeExchangeMapper(IDSMapper):
         for sub, ch in active:
             ich = array_order.index(f'{sub[0:4]}{ch}')
             ind = slice(indices[ich],indices[ich+1])
-            val = np.atleast_1d(zeff_time[ind])
+            val = np.atleast_1d(zeff_time[ind]).astype(float) / 1000.0
             result.append(val if len(val) > 0 else np.array([]))
         return ak.Array(result)
 

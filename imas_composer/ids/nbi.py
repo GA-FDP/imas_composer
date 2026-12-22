@@ -176,7 +176,7 @@ class NbiMapper(IDSMapper):
         requirements = []
         for beam_name in self.beam_names:
             # Time is derived from the dimension of the field
-            mds_path = f'dim_of(\\NB::TOP.NB{beam_name}.{field}_{beam_name}, 0)/1E3'
+            mds_path = f'dim_of(\\NB::TOP.NB{beam_name}.{field}_{beam_name}, 0)'
             requirements.append(Requirement(mds_path, 0, 'NB'))
 
         return requirements
@@ -200,7 +200,7 @@ class NbiMapper(IDSMapper):
         for beam_name in self.beam_names:
             fired_path = f'\\NB::TOP.NB{beam_name}.FIRED'
             fired_key = Requirement(fired_path, shot, 'NB').as_key()
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time_key = Requirement(time_path, shot, 'NB').as_key()
 
             # Check if beam actually fired
@@ -222,9 +222,9 @@ class NbiMapper(IDSMapper):
 
         time_arrays = []
         for beam_name in active_beams:
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time_key = Requirement(time_path, shot, 'NB').as_key()
-            time_arrays.append(raw_data[time_key])
+            time_arrays.append(np.asarray(raw_data[time_key], dtype=float) / 1e3)
 
         return np.array(time_arrays)
 
@@ -251,9 +251,9 @@ class NbiMapper(IDSMapper):
         time_arrays = []
         for beam_name in active_beams:
             # VBEAM uses PINJ time (OMAS: data[f"{beam_name}.VBEAM_time"] = data[f"{beam_name}.PINJ_time"])
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time_key = Requirement(time_path, shot, 'NB').as_key()
-            time_arrays.append(raw_data[time_key])
+            time_arrays.append(np.asarray(raw_data[time_key], dtype=float) / 1e3)
 
         return np.array(time_arrays)
 
@@ -271,7 +271,7 @@ class NbiMapper(IDSMapper):
             vbeam_key = Requirement(vbeam_path, shot, 'NB').as_key()
 
             # Get time array for broadcasting if needed
-            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)/1E3'
+            time_path = f'dim_of(\\NB::TOP.NB{beam_name}.PINJ_{beam_name}, 0)'
             time_key = Requirement(time_path, shot, 'NB').as_key()
             time = raw_data[time_key]
 
