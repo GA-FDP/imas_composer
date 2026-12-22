@@ -1,20 +1,15 @@
-# MSE raw measurement configuration for DIII-D (EFIT02 MEASUREMENTS)
+# MSE configuration for DIII-D (interim source: EFIT02ER MEASUREMENTS, see ids/mse.py)
 
 # Static values (hardcoded, not from MDSplus)
 static_values: {}
 
-# Supported fields (raw MEASUREMENTS nodes, one field per node)
+# Supported fields (IMAS mse IDS paths)
 fields:
-  - mtime
-  - rrgam
-  - zzgam
-  - a1gam
-  - a2gam
-  - a3gam
-  - a4gam
-  - a5gam
-  - a6gam
-  - tangam
-  - cmgam
-  - siggam
-  - fwtgam
+  - channel.polarisation_angle.time
+  - channel.polarisation_angle.data
+  - channel.polarisation_angle.data_error_upper
+  - channel.polarisation_angle.validity_timed
+  - channel.active_spatial_resolution.time
+  - channel.active_spatial_resolution.centre.r
+  - channel.active_spatial_resolution.centre.z
+  - channel.active_spatial_resolution.geometric_coefficients

@@ -1,30 +1,53 @@
 """
-MSE (Motional Stark Effect) raw measurement mapping for DIII-D
+MSE (Motional Stark Effect) polarimetry mapping for DIII-D
 
-Exposes the EFIT02 MEASUREMENTS nodes that the MSE synthetic diagnostic in ida_lite
-(D3D/synt_diags/MSE.py, load_data) reads: the time base, the channel geometry, the
-A1GAM..A6GAM coefficients of the MSE relation, and the measured and fit quantities.
+Interim source: the MEASUREMENTS nodes of EFIT02ER, mapped into the IMAS mse IDS. EFIT02ER is
+EFIT02 with the radial electric field removed from the measured angle (libmse
+``mse_fastEr_correction``, CER toroidal rotation only), so it can be compared with a model that
+assumes E = 0. The tree is fixed and independent of the EFIT tree of the equilibrium IDS: the
+measurement has its own time base.
 
-No composition is done here: each field returns the raw node as fetched.
+What EFIT stores and what is mapped:
+- TANGAM [-], SIGGAM [-]: tan(gamma) averaged onto EFIT's slices and its uncertainty, not the raw
+  ``\\MSE::TOP.ANALYSIS_01:MSEP`` signal (which has no uncertainty).
+- FWTGAM: EFIT's fit weight 1 / SIGGAM, zero on channels and slices EFIT did not use.
+- MTIME [ms]: time base of all of the above.
+- RRGAM, ZZGAM [m], A1GAM..A6GAM: channel position and coefficients of the MSE relation
+  (B. W. Rice et al., Rev. Sci. Instrum. 70, 815 (1999), eq. 2)
+      tan(gamma) = (A1 B_Z + A5 E_R) / (A2 B_phi + A3 B_R + A4 B_Z + A6 E_Z + A7 E_R),
+  read by EFIT from the MSE calibration file (mrz_*.dat). EFIT stores them per slice; they are
+  static and mapped as a single active_spatial_resolution entry. EFIT has no A7 node.
+
+Open points (coefficient source, A7, E_r, uncertainty) are tracked in the follow-up issue linked
+from GA-FDP/imas_composer#167.
 """
+
+import numpy as np
 
 from ..core import RequirementStage, Requirement, IDSEntrySpec
 from .base import IDSMapper
 
 
 class MseMapper(IDSMapper):
-    """Maps DIII-D MSE measurement nodes (EFIT02 MEASUREMENTS) to raw fields."""
+    """Maps the MSE nodes of EFIT02ER MEASUREMENTS to the IMAS mse IDS."""
 
-    TREE = 'EFIT02'
+    TREE = 'EFIT02ER'
 
-    # Raw MEASUREMENTS nodes, in the order MSE.py load_data reads them.
-    # A7GAM is not on the tree and is therefore not listed (MSE.py defaults it to 0).
-    NODES = [
-        'MTIME',
-        'RRGAM', 'ZZGAM',
+    NODES = (
+        'MTIME', 'RRGAM', 'ZZGAM',
         'A1GAM', 'A2GAM', 'A3GAM', 'A4GAM', 'A5GAM', 'A6GAM',
-        'TANGAM', 'CMGAM', 'SIGGAM', 'FWTGAM',
-    ]
+        'TANGAM', 'SIGGAM', 'FWTGAM',
+    )
+    COEFFICIENT_NODES = ('A1GAM', 'A2GAM', 'A3GAM', 'A4GAM', 'A5GAM', 'A6GAM')
+
+    # EFIT stores MTIME in ms
+    MTIME_TO_SECONDS = 1e-3
+    # Some slices hold a huge fill value in FWTGAM instead of a weight; ida_lite treats everything
+    # above this bound as unused, and so does this mapper.
+    MAX_VALID_WEIGHT = 1e10
+    # validity_timed of the IMAS DD: 0 valid from automated processing, -2 invalid, not to be used
+    VALID = 0
+    INVALID = -2
 
     CONFIG_PATH = 'mse.yaml'
 
@@ -33,29 +56,104 @@ class MseMapper(IDSMapper):
         self.measurements_node = f'\\{self.TREE}::TOP.MEASUREMENTS'
         self._build_specs()
 
+    def _requirement(self, node: str, shot: int) -> Requirement:
+        return Requirement(f'{self.measurements_node}.{node}', shot, self.TREE)
+
+    def _node(self, node: str, shot: int, raw_data: dict) -> np.ndarray:
+        return np.asarray(raw_data[self._requirement(node, shot).as_key()], dtype=float)
+
     def _build_specs(self):
         for node in self.NODES:
             internal = f'mse._{node.lower()}'
-            public = f'mse.{node.lower()}'
-
-            # Internal dependency: the raw node, fetched from the EFIT02 tree
             self.specs[internal] = IDSEntrySpec(
                 stage=RequirementStage.DIRECT,
-                static_requirements=[
-                    Requirement(f'{self.measurements_node}.{node}', 0, self.TREE),
-                ],
+                static_requirements=[self._requirement(node, 0)],
                 ids_path=internal,
             )
 
-            # User-facing field: the raw node passed through unchanged
-            self.specs[public] = IDSEntrySpec(
+        fields = {
+            'channel.polarisation_angle.time': (['TANGAM', 'MTIME'], self._compose_time),
+            'channel.polarisation_angle.data': (['TANGAM'], self._compose_angle),
+            'channel.polarisation_angle.data_error_upper': (
+                ['TANGAM', 'SIGGAM'], self._compose_angle_error),
+            'channel.polarisation_angle.validity_timed': (['FWTGAM'], self._compose_validity),
+            'channel.active_spatial_resolution.time': (
+                ['RRGAM', 'MTIME'], self._compose_resolution_time),
+            'channel.active_spatial_resolution.centre.r': (['RRGAM'], self._compose_centre_r),
+            'channel.active_spatial_resolution.centre.z': (['ZZGAM'], self._compose_centre_z),
+            'channel.active_spatial_resolution.geometric_coefficients': (
+                self.COEFFICIENT_NODES, self._compose_coefficients),
+        }
+        for field, (nodes, compose) in fields.items():
+            path = f'mse.{field}'
+            self.specs[path] = IDSEntrySpec(
                 stage=RequirementStage.COMPUTED,
-                depends_on=[internal],
-                compose=self._make_passthrough(node),
-                ids_path=public,
+                depends_on=[f'mse._{node.lower()}' for node in nodes],
+                compose=compose,
+                ids_path=path,
             )
 
-    def _make_passthrough(self, node):
-        def compose(shot, raw_data):
-            return raw_data[Requirement(f'{self.measurements_node}.{node}', shot, self.TREE).as_key()]
-        return compose
+    def _static(self, node: str, shot: int, raw_data: dict) -> np.ndarray:
+        """
+        A geometry node, (n_times, n_channels) on the tree, as one (n_channels,) row.
+
+        Raises if the rows differ: a time-dependent geometry would need one
+        active_spatial_resolution entry per slice, which this mapper does not provide.
+        """
+        values = self._node(node, shot, raw_data)
+        if values.ndim != 2 or not np.array_equal(values, np.broadcast_to(values[0], values.shape)):
+            raise ValueError(
+                f'{self.measurements_node}.{node} of shot {shot} is not the same on every slice '
+                f'(shape {values.shape}); the mse mapper assumes a static geometry.'
+            )
+        return values[0]
+
+    def _compose_time(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, n_times) MTIME in s, the same for every channel."""
+        time = self._node('MTIME', shot, raw_data) * self.MTIME_TO_SECONDS
+        n_channels = self._node('TANGAM', shot, raw_data).shape[1]
+        return np.broadcast_to(time, (n_channels, time.size)).copy()
+
+    def _compose_angle(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, n_times) gamma = arctan(TANGAM) [rad]."""
+        return np.arctan(self._node('TANGAM', shot, raw_data)).T
+
+    def _compose_angle_error(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, n_times) uncertainty of gamma [rad], SIGGAM / (1 + TANGAM^2)."""
+        tangent = self._node('TANGAM', shot, raw_data)
+        return (self._node('SIGGAM', shot, raw_data) / (1 + tangent**2)).T
+
+    def _compose_validity(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, n_times) 0 where EFIT fitted the sample, -2 where it did not."""
+        weight = self._node('FWTGAM', shot, raw_data)
+        used = (weight > 0) & (weight < self.MAX_VALID_WEIGHT)
+        return np.where(used, self.VALID, self.INVALID).T
+
+    def _compose_resolution_time(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, 1) first MTIME [s]: the single entry holds the static geometry."""
+        n_channels = self._static('RRGAM', shot, raw_data).size
+        first_time = self._node('MTIME', shot, raw_data)[0] * self.MTIME_TO_SECONDS
+        return np.full((n_channels, 1), first_time)
+
+    def _compose_centre_r(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, 1) RRGAM [m]."""
+        return self._static('RRGAM', shot, raw_data)[:, None]
+
+    def _compose_centre_z(self, shot: int, raw_data: dict) -> np.ndarray:
+        """(n_channels, 1) ZZGAM [m]."""
+        return self._static('ZZGAM', shot, raw_data)[:, None]
+
+    def _compose_coefficients(self, shot: int, raw_data: dict) -> np.ndarray:
+        """
+        (n_channels, 1, 9) A1GAM..A6GAM in the order of the IMAS DD: numerator B_Z, B_R, B_phi,
+        E_R; denominator B_Z, B_R, B_phi, E_R, E_Z.
+
+        The numerator has no B_R and B_phi term in eq. 2, hence zero. The denominator E_R
+        coefficient A7 is not stored by EFIT and is NaN, so that it cannot be used by mistake.
+        """
+        a1, a2, a3, a4, a5, a6 = (
+            self._static(node, shot, raw_data) for node in self.COEFFICIENT_NODES
+        )
+        zero = np.zeros_like(a1)
+        a7 = np.full_like(a1, np.nan)
+        return np.stack([a1, zero, zero, a5, a4, a3, a2, a7, a6], axis=-1)[:, None, :]
