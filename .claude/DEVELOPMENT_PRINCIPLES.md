@@ -274,6 +274,8 @@ def _compose_tau_energy_time(self, shot, raw_data):
     return np.asarray(raw_data[key], dtype=float) / 1e3  # ms → s here
 ```
 
+Arithmetic in TDI also loses precision: MDSplus evaluates it in the stored type, and most signals and time axes are float32. `dim_of(\IONS::TOP.IMPDENS.CERAUTO.IMPDENS, 0)/1000` returns float32 seconds, up to 2.3e-7 s off near 5 s, which takes CER n_i off the exact grid of the float64 channel TIME it is measured on. Cast to float64 before converting (`np.asarray(..., dtype=float) / 1e3`); numpy >= 2 keeps a float32 array float32 when it is divided by a Python float.
+
 **`dim_of(...)` and `getnci(...)` are acceptable** because they fetch a different physical quantity (the time dimension or node attribute), not a transformed version of the signal. The rule is specifically against arithmetic operators (`/`, `*`, `+`, `-`) and value-transforming functions applied to a signal.
 
 **How this bug manifests:** The requirement appears resolved (it's in `raw_data` under the arithmetic key), but `compose()` raises `RuntimeError: Missing required data` because it looks up the plain path key. Always construct the lookup key in a compose function using the same `Requirement(...)` constructor used in the spec, not a hand-written string.
