@@ -18,6 +18,10 @@ class ThomsonScatteringMapper(IDSMapper):
     SYSTEMS = ['TANGENTIAL', 'DIVERTOR', 'CORE']
     REVISION = 'BLESSED'
 
+    # Channels at a major radius above this value [m] are flagged as "wide" in
+    # channel.name. Same threshold as the subsystem split in ida_lite.
+    WIDE_LENS_MIN_R = 2.2
+
     DOCS_PATH = "thomson_scattering.yaml"
     CONFIG_PATH = "thomson_scattering.yaml"
 
@@ -260,7 +264,13 @@ class ThomsonScatteringMapper(IDSMapper):
     # Synthesis functions
     
     def _compose_channel_name(self, shot: int, raw_data: dict) -> np.ndarray:
-        """Generate channel names: TS_{system}_r{lens}_{channel}"""
+        """
+        Subsystem of every channel: {system}_r{lens}, with a _wide suffix for
+        channels at R > WIDE_LENS_MIN_R. Examples: core_r+0, tangential_r+0_wide.
+
+        This is the DD 3.41 name, which the DD 3 -> 4 conversion moves to
+        channel.description. OMAS writes TS_{system}_r{lens}_{channel} here instead.
+        """
         names = []
 
         for system in self.SYSTEMS:
@@ -286,7 +296,8 @@ class ThomsonScatteringMapper(IDSMapper):
 
             for j in range(nc):
                 lens_idx = min(j, len(lenses) - 1)
-                names.append(f'TS_{system.lower()}_r{lenses[lens_idx]:+0d}_{j}')
+                suffix = '_wide' if r_data[j] > self.WIDE_LENS_MIN_R else ''
+                names.append(f'{system.lower()}_r{lenses[lens_idx]:+0d}{suffix}')
 
         return np.array(names)
     

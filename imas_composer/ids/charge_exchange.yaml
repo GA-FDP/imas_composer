@@ -15,6 +15,8 @@ subsystems:
 # Supported fields (complete list of implemented IDS paths)
 fields:
   - channel.identifier
+# name: the subsystem '{T,V}{beam angle}{view}' (T30c, T30hfs, T330e, V330c) from CALIBRATION LENS_PHI,
+# BEAMGEOMETRY and PLASMA_R; see _cer_subsystem. The DD 3 -> 4 conversion moves it to channel.description.
   - channel.name
   - channel.position.r.data
   - channel.position.r.time
@@ -30,11 +32,18 @@ fields:
   - channel.ion.a
   - channel.ion.z_ion
   - channel.ion.z_n
+# The line LINEID names in DD notation ('C VI (8-7)'), and its radiance (INTENSITY, ph/s/m^2/sr).
+  - channel.spectrum.processed_line.label
+  - channel.spectrum.processed_line.radiance.data
+  - channel.spectrum.processed_line.radiance.time
   - channel.ion.n_i_over_n_e.data
   - channel.ion.n_i_over_n_e.data_error_upper
   - channel.ion.n_i_over_n_e.time
   - channel.ion.n_i.data
   - channel.ion.n_i.data_error_upper
+# error: [statistical, systematic] as for t_i.error; the systematic part is 5% of the density, plus 20% for
+# the chords behind the damaged mirror.
+  - channel.ion.n_i.error
   - channel.ion.n_i.time
   - channel.ion.t_i.data
 # error is not yet an IMAS field (planned to be an expansion/decomposition of data_error_upper)
