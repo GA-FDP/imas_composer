@@ -26,11 +26,14 @@ VLOOP_SIGNALS = {
 
 # Annotations of the error components (IMAS-DD#195), in the order the error compose functions stack them.
 # error_type 0: statistical standard deviation; 1: systematic error expressed as a standard deviation
-BPOL_ERROR_TYPES = [0, 1]
-BPOL_ERROR_DESCRIPTIONS = ["digitizer noise: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
+# The digitizer term is flagged systematic: EFIT's vbit counts are far above quantization noise and keep the same floor
+# in physical units across the 12- to 16-bit upgrade, about the signal-independent budget of Strait, D3DPM 0202
+# (position, calibration, pickup, drift), which is mostly systematic. Which part of it is statistical is open.
+BPOL_ERROR_TYPES = [1, 1]
+BPOL_ERROR_DESCRIPTIONS = ["digitizer floor: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
                            "compensation error: 3% of |field|, as in EFIT"]
-FLOOP_ERROR_TYPES = [0, 1, 1]
-FLOOP_ERROR_DESCRIPTIONS = ["digitizer noise: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
+FLOOP_ERROR_TYPES = [1, 1, 1]
+FLOOP_ERROR_DESCRIPTIONS = ["digitizer floor: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
                             "compensation error: 3% of |flux|, as in EFIT",
                             "position error: 2pi * 1e-9 * r * |Ip|, EFIT's 1e-9 * r * |Ip| per radian"]
 
@@ -983,7 +986,7 @@ class MagneticsMapper(IDSMapper):
         """
         Compute uncertainty components for b_field_pol_probe channels, shape (2, n_time) per probe.
 
-        Element 0: statistical uncertainty, digitizer noise abs(header[3]*header[4]) * ones(nt) * n_counts
+        Element 0: systematic uncertainty, digitizer floor abs(header[3]*header[4]) * ones(nt) * n_counts
         Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
                    compensation error)
         where header is the ptdata rarray for the probe pointname and n_counts = efit_digitizer_counts(shot).
@@ -1094,7 +1097,7 @@ class MagneticsMapper(IDSMapper):
         """
         Compute uncertainty components for flux_loop channels, shape (3, n_time) per loop.
 
-        Element 0: statistical uncertainty, digitizer noise 2pi * n_counts * abs(header[3]*header[4]) * ones(nt)
+        Element 0: systematic uncertainty, digitizer floor 2pi * n_counts * abs(header[3]*header[4]) * ones(nt)
         Element 1: systematic uncertainty, 0.03 * abs(compensated_data) (EFIT's estimate of the
                    compensation error)
         Element 2: systematic uncertainty, flux loop position error 2pi * 1e-9 * position.r * abs(Ip)
