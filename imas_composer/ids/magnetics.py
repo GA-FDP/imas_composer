@@ -26,9 +26,10 @@ VLOOP_SIGNALS = {
 
 # Annotations of the error components (IMAS-DD#195), in the order the error compose functions stack them.
 # error_type 0: statistical standard deviation; 1: systematic error expressed as a standard deviation
-# The digitizer term is flagged systematic: EFIT's vbit counts are far above quantization noise and keep the same floor
-# in physical units across the 12- to 16-bit upgrade, about the signal-independent budget of Strait, D3DPM 0202
-# (position, calibration, pickup, drift), which is mostly systematic. Which part of it is statistical is open.
+# The digitizer term is flagged systematic: EFIT's vbit counts are far above quantization noise and
+# keep the same floor in physical units across the 12- to 16-bit upgrade, about the
+# signal-independent budget of Strait, D3DPM 0202 (position, calibration, pickup, drift), which is
+# mostly systematic. Which part of it is statistical is open.
 BPOL_ERROR_TYPES = [1, 1]
 BPOL_ERROR_DESCRIPTIONS = ["digitizer floor: EFIT's vbit digitizer counts (80 after shot 152000, 10 before)",
                            "compensation error: 3% of |field|, as in EFIT"]

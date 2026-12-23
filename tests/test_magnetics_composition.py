@@ -21,13 +21,17 @@ def test_composition_matches_omas(ids_path, composer, omas_data, test_shot):
 
 
 def test_bpol_error_components_match_omas(composer, omas_data, test_shot):
-    """OMAS data_error_upper of each probe is the fmax of its error components."""
+    """OMAS data_error_upper of each probe is the fmax of its error components.
+
+    rtol 1e-7, as the other OMAS comparisons: toksearch serves the digitizer header in float32,
+    OMAS in float64.
+    """
     error = resolve_and_compose(composer, 'magnetics.b_field_pol_probe.field.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
     for k in range(len(error)):
         np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
                                    ods[f'magnetics.b_field_pol_probe.{k}.field.data_error_upper'],
-                                   rtol=1e-10, err_msg=f'probe {k}')
+                                   rtol=1e-7, err_msg=f'probe {k}')
 
 
 def _error_component(error, error_type, error_description, source, expected_type):
@@ -88,13 +92,15 @@ def test_floop_error_components_match_omas(composer, omas_data, test_shot):
     """OMAS data_error_upper of each flux loop is the fmax of its error components.
 
     Neither OMAS nor composer propagates the uncertainty of the reference loop (index 0) into the other loops.
+    rtol 1e-7, as the other OMAS comparisons: toksearch serves the digitizer header in float32,
+    OMAS in float64.
     """
     error = resolve_and_compose(composer, 'magnetics.flux_loop.flux.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
     for k in range(len(error)):
         np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
                                    ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
-                                   rtol=1e-10, err_msg=f'loop {k}')
+                                   rtol=1e-7, err_msg=f'loop {k}')
 
 
 def _efit01_measurements(shot, nodes):
