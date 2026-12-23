@@ -17,7 +17,8 @@
 # mapper.  See POWER_SIGNALS in summary.py for the nodes and their stored units.
 #
 # global_quantities.li is li_3 from the real-time EFIT (EFITRT1), not from the
-# configured EFIT tree, on its own `.time` like the power terms.
+# configured EFIT tree, on its own `.time` like the power terms.  So is
+# global_quantities.v_loop, the time derivative of EFITRT1's boundary flux.
 
 # Supported fields (complete list of implemented IDS paths)
 fields:
@@ -33,4 +34,6 @@ fields:
   - heating_current_drive.power_launched_ec.time
   - global_quantities.li.value
   - global_quantities.li.time
+  - global_quantities.v_loop.value
+  - global_quantities.v_loop.time
   - description
