@@ -14,7 +14,7 @@ import numpy as np
 import awkward as ak
 
 from ..core import RequirementStage, Requirement, IDSEntrySpec
-from .base import IDSMapper
+from .base import IDSMapper, efit_digitizer_counts
 
 
 class PfActiveMapper(IDSMapper):
@@ -382,7 +382,7 @@ class PfActiveMapper(IDSMapper):
         """
         Compose uncertainty for current data.
 
-        From OMAS: abs(header[3] * header[4]) * ones(nt) * 10.0
+        abs(header[3] * header[4]) * ones(nt) * efit_digitizer_counts(shot), EFIT's digitizer floor.
         Returns awkward array: ragged array (non-homogeneous time, different lengths per coil).
         """
         coils = self._load_pf_coils(shot)
@@ -395,8 +395,7 @@ class PfActiveMapper(IDSMapper):
             if key in raw_data:
                 nt = len(raw_data[key]['data'])
                 header = raw_data[key]['rarray']
-                # OMAS formula: abs(header[3] * header[4]) * ones(nt) * 10.0
-                result.append(np.abs(header[3] * header[4]) * np.ones(nt) * 10.0)
+                result.append(np.abs(header[3] * header[4]) * np.ones(nt) * efit_digitizer_counts(shot))
             else:
                 # Coil data not available
                 result.append([])
