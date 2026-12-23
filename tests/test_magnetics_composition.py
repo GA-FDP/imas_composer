@@ -58,7 +58,7 @@ def test_error_annotations_match_components(composer, test_shot):
         annotated = (out['magnetics.b_field_pol_probe.field.error'][k].to_numpy(),
                      out['magnetics.b_field_pol_probe.field.error_type'][k],
                      out['magnetics.b_field_pol_probe.field.error_description'][k])
-        digitizer = _error_component(*annotated, 'digitizer', 0)
+        digitizer = _error_component(*annotated, 'digitizer', 1)
         assert np.all(digitizer == digitizer[0]), f'probe {k}: digitizer error is not constant'
         np.testing.assert_allclose(_error_component(*annotated, 'compensation', 1),
                                    0.03 * np.abs(out['magnetics.b_field_pol_probe.field.data'][k].to_numpy()),
@@ -70,7 +70,7 @@ def test_error_annotations_match_components(composer, test_shot):
         annotated = (out['magnetics.flux_loop.flux.error'][k].to_numpy(),
                      out['magnetics.flux_loop.flux.error_type'][k],
                      out['magnetics.flux_loop.flux.error_description'][k])
-        digitizer = _error_component(*annotated, 'digitizer', 0)
+        digitizer = _error_component(*annotated, 'digitizer', 1)
         assert np.all(digitizer == digitizer[0]), f'loop {k}: digitizer error is not constant'
         flux = out['magnetics.flux_loop.flux.data'][k].to_numpy()
         own_flux = flux if k == 0 else flux - reference
@@ -127,7 +127,7 @@ def test_bpol_digitizer_error_matches_efit(composer, test_shot):
         annotated = (out['magnetics.b_field_pol_probe.field.error'][k].to_numpy(),
                      out['magnetics.b_field_pol_probe.field.error_type'][k],
                      out['magnetics.b_field_pol_probe.field.error_description'][k])
-        digitizer = _error_component(*annotated, 'digitizer', 0)[0]
+        digitizer = _error_component(*annotated, 'digitizer', 1)[0]
         sigma_efit = 1.0 / efit['FWTMP2'][used, k]
         compensation_efit = 0.03 * np.abs(efit['EXPMPI'][used, k])
         np.testing.assert_allclose(sigma_efit, np.maximum(compensation_efit, digitizer), rtol=1e-5,
@@ -161,7 +161,7 @@ def test_floop_digitizer_error_matches_efit(composer, test_shot):
         annotated = (out['magnetics.flux_loop.flux.error'][k].to_numpy(),
                      out['magnetics.flux_loop.flux.error_type'][k],
                      out['magnetics.flux_loop.flux.error_description'][k])
-        digitizer = _error_component(*annotated, 'digitizer', 0)[0]
+        digitizer = _error_component(*annotated, 'digitizer', 1)[0]
         sigma_efit = 2 * np.pi / efit['FWTSI'][used, k]
         compensation_efit = 2 * np.pi * 0.03 * np.abs(efit['SILOPT'][used, k])
         position_efit = 2 * np.pi * 1e-9 * out['magnetics.flux_loop.position.r'][k][0] * np.abs(efit['PLASMA'][used])
