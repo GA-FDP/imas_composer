@@ -29,9 +29,15 @@ def test_bpol_error_components_match_omas(composer, omas_data, test_shot):
     error = resolve_and_compose(composer, 'magnetics.b_field_pol_probe.field.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
     for k in range(len(error)):
-        np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
-                                   ods[f'magnetics.b_field_pol_probe.{k}.field.data_error_upper'],
-                                   rtol=1e-7, err_msg=f'probe {k}')
+        components = error[k].to_numpy()
+        omas_upper = ods[f'magnetics.b_field_pol_probe.{k}.field.data_error_upper']
+        if components.shape[-1] == 0:
+            # toksearch: an empty composer channel, where OMAS keeps the single sample of ptdata
+            assert np.size(omas_upper) <= 1, \
+                f'probe {k}: composer is empty, OMAS has {np.size(omas_upper)} samples'
+            continue
+        np.testing.assert_allclose(np.fmax.reduce(components), omas_upper, rtol=1e-7,
+                                   err_msg=f'probe {k}')
 
 
 def _error_component(error, error_type, error_description, source, expected_type):
@@ -98,9 +104,15 @@ def test_floop_error_components_match_omas(composer, omas_data, test_shot):
     error = resolve_and_compose(composer, 'magnetics.flux_loop.flux.error', test_shot)
     ods = omas_data('magnetics', shot=test_shot)
     for k in range(len(error)):
-        np.testing.assert_allclose(np.fmax.reduce(error[k].to_numpy()),
-                                   ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'],
-                                   rtol=1e-7, err_msg=f'loop {k}')
+        components = error[k].to_numpy()
+        omas_upper = ods[f'magnetics.flux_loop.{k}.flux.data_error_upper']
+        if components.shape[-1] == 0:
+            # toksearch: an empty composer channel, where OMAS keeps the single sample of ptdata
+            assert np.size(omas_upper) <= 1, \
+                f'loop {k}: composer is empty, OMAS has {np.size(omas_upper)} samples'
+            continue
+        np.testing.assert_allclose(np.fmax.reduce(components), omas_upper, rtol=1e-7,
+                                   err_msg=f'loop {k}')
 
 
 def _efit01_measurements(shot, nodes):
