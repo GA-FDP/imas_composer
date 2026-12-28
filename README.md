@@ -33,6 +33,26 @@ results = simple_load(ids_paths, shot, efit_tree='EFIT01')
 # results = {'equilibrium.time': array(...), 'equilibrium.time_slice.profiles_1d.psi': array(...)}
 ```
 
+### Saving mapped data
+
+`save_mapped_data` writes a dict of mapped IDS data, as `simple_load` returns it, to an `.npz` file without
+converting it to IDS structures. Awkward arrays are stored in awkward's buffer format, so the file holds only plain
+numpy arrays: it loads without pickle and can be moved between machines. `load_mapped_data` reads it back in place
+of `simple_load`:
+
+```python
+from imas_composer.fetchers import simple_load, save_mapped_data, load_mapped_data
+
+save_mapped_data(simple_load(ids_paths, shot), shot, 'mapped_200000.npz')
+
+results = load_mapped_data(ids_paths, shot, 'mapped_200000.npz')
+```
+
+The file also stores the options of the `ImasComposer` the data was composed with (`efit_tree`, run ids,
+`profiles_tree`, ...). Pass the same composer to `save_mapped_data` and `load_mapped_data` as to `simple_load`;
+without one, both use the default `ImasComposer()`, as `simple_load` does. Loading a file saved for another shot or
+with other options raises a `ValueError`, a path the file holds no data for a `KeyError`.
+
 ## Data access
 
 imas_composer fetches all MDSplus and PTDATA data through [TokSearch](https://ga-fdp.github.io/toksearch/).
