@@ -34,8 +34,14 @@ fields:
   - channel.ion.a
   - channel.ion.z_ion
   - channel.ion.z_n
-# The unshifted wavelength of the fitted line; converts velocity_los to processed_line.shift
+# shift is the measured shift of the fitted line from wavelength_central (from ROT), positive for a red shift, i.e.
+# motion from aperture.centre towards position. No correction is applied, on any chord.
+# error is [statistical, systematic] as for t_i.error; data_error_upper is their quadrature sum, the total ROT_ERR.
   - channel.spectrum.processed_line.wavelength_central
+  - channel.spectrum.processed_line.shift.data
+  - channel.spectrum.processed_line.shift.error
+  - channel.spectrum.processed_line.shift.data_error_upper
+  - channel.spectrum.processed_line.shift.time
   - channel.ion.n_i_over_n_e.data
   - channel.ion.n_i_over_n_e.data_error_upper
   - channel.ion.n_i_over_n_e.time
@@ -48,13 +54,6 @@ fields:
   - channel.ion.t_i.error
   - channel.ion.t_i.data_error_upper
   - channel.ion.t_i.time
-# velocity_los is not an IMAS field: the DD only has velocity_tor and velocity_pol, but a chord measures one projection.
-# It is the ion velocity along the line of sight (ROT), positive from aperture.centre towards position (red shift).
-# error is [statistical, systematic] as for t_i.error; data_error_upper is their quadrature sum, the total ROT_ERR.
-  - channel.ion.velocity_los.data
-  - channel.ion.velocity_los.error
-  - channel.ion.velocity_los.data_error_upper
-  - channel.ion.velocity_los.time
 # velocity_tor is ROTC, the toroidal velocity after the corrections of the CER analysis; tangential chords only, and
 # empty for those without ROTC. The tree has no uncertainty for it.
   - channel.ion.velocity_tor.data

@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Tuple
 import re
 import numpy as np
 import awkward as ak
+from scipy.constants import speed_of_light
 
 from ..core import RequirementStage, Requirement, IDSEntrySpec
 from .base import IDSMapper
@@ -270,35 +271,35 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_los_data"] = IDSEntrySpec(
+        self.specs["charge_exchange._rotation_data"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT')),
-            ids_path="charge_exchange._velocity_los_data",
+            ids_path="charge_exchange._rotation_data",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_los_error"] = IDSEntrySpec(
+        self.specs["charge_exchange._rotation_error"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR')),
-            ids_path="charge_exchange._velocity_los_error",
+            ids_path="charge_exchange._rotation_error",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_los_error_statistical"] = IDSEntrySpec(
+        self.specs["charge_exchange._rotation_error_statistical"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR_PS')),
-            ids_path="charge_exchange._velocity_los_error_statistical",
+            ids_path="charge_exchange._rotation_error_statistical",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_los_time"] = IDSEntrySpec(
+        self.specs["charge_exchange._rotation_time"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_time_path(s, c, 'ROT')),
-            ids_path="charge_exchange._velocity_los_time",
+            ids_path="charge_exchange._rotation_time",
             docs_file=self.DOCS_PATH
         )
 
@@ -548,6 +549,42 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.data"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_data",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_data,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.data",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.error"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_error",
+                                       "charge_exchange._rotation_error_statistical",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_error,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.error",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.data_error_upper"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_error",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_data_error_upper,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.data_error_upper",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.time"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_time"],
+            compose=self._compose_processed_line_shift_time,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.time",
+            docs_file=self.DOCS_PATH
+        )
+
         _impdens_deps = [
             "charge_exchange._impdens_indices",
             "charge_exchange._array_order",
@@ -684,39 +721,6 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange.channel.ion.velocity_los.data"] = IDSEntrySpec(
-            stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_los_data"],
-            compose=self._compose_velocity_los_data,
-            ids_path="charge_exchange.channel.ion.velocity_los.data",
-            docs_file=self.DOCS_PATH
-        )
-
-        self.specs["charge_exchange.channel.ion.velocity_los.error"] = IDSEntrySpec(
-            stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_los_error",
-                                       "charge_exchange._velocity_los_error_statistical"],
-            compose=self._compose_velocity_los_error,
-            ids_path="charge_exchange.channel.ion.velocity_los.error",
-            docs_file=self.DOCS_PATH
-        )
-
-        self.specs["charge_exchange.channel.ion.velocity_los.data_error_upper"] = IDSEntrySpec(
-            stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_los_error"],
-            compose=self._compose_velocity_los_data_error_upper,
-            ids_path="charge_exchange.channel.ion.velocity_los.data_error_upper",
-            docs_file=self.DOCS_PATH
-        )
-
-        self.specs["charge_exchange.channel.ion.velocity_los.time"] = IDSEntrySpec(
-            stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_los_time"],
-            compose=self._compose_velocity_los_time,
-            ids_path="charge_exchange.channel.ion.velocity_los.time",
-            docs_file=self.DOCS_PATH
-        )
-
         self.specs["charge_exchange.channel.ion.velocity_tor.data"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
             depends_on=_active_deps + ["charge_exchange._velocity_tor_data"],
@@ -820,6 +824,16 @@ class ChargeExchangeMapper(IDSMapper):
             val = self._lookup(raw_data, shot, self._cer_path(sub, ch, node))
             result.append(np.atleast_1d(val).astype(float) * 1000.0 if val is not None else np.array([]))
         return result
+
+    def _get_line_shift(self, shot: int, raw_data: dict, node: str) -> List[np.ndarray]:
+        """Return a line-of-sight rotation node as a wavelength shift in m for each active channel.
+
+        The CER analysis obtains ROT and its errors from the fitted line position with the
+        non-relativistic Doppler formula; this undoes that conversion.
+        """
+        wavelength = self._get_calibration_values(shot, raw_data, 'WAVELENGTH') * 1.e-10
+        return [rotation * (lam / speed_of_light)
+                for rotation, lam in zip(self._get_rotation(shot, raw_data, node), wavelength)]
 
     def _get_rotation_time(self, shot: int, raw_data: dict, node: str) -> List[np.ndarray]:
         """Return the time base of a rotation node in seconds for each active channel, empty where it is missing."""
@@ -953,7 +967,55 @@ class ChargeExchangeMapper(IDSMapper):
 
     def _compose_processed_line_wavelength_central(self, shot: int, raw_data: dict) -> np.ndarray:
         """Compose the unshifted wavelength of the fitted line per channel (Angstrom in the tree, in meters)."""
-        return self._get_calibration_values(shot, raw_data, 'WAVELENGTH')[:, None] * 1.e-10
+        return self._get_calibration_values(shot, raw_data, 'WAVELENGTH')[:, None, None] * 1.e-10
+
+    def _compose_processed_line_shift_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the shift of the fitted line from wavelength_central per channel (in m), from ROT.
+
+        Positive for a red shift, i.e. for motion from aperture.centre towards position. It is the
+        measured shift without corrections: besides the ion velocity along the line of sight it
+        contains the apparent velocity from the energy dependence of the charge exchange cross-section.
+        """
+        return ak.Array(self._get_line_shift(shot, raw_data, 'ROT'))[:, None, None, ...]
+
+    def _compose_processed_line_shift_error(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose line shift errors per channel (in m), shape (2, n_time) per channel.
+
+        Element 0: statistical uncertainty (ROT_ERR_PS); on newer shots the tree value also holds
+                   the small uncertainty of the wavelength fiducial
+        Element 1: systematic uncertainty, sqrt(ROT_ERR**2 - ROT_ERR_PS**2), since ROT_ERR is the total
+
+        A non-positive statistical or total uncertainty is unphysical and masked to inf. A zero
+        systematic part is valid: some shots store ROT_ERR equal to ROT_ERR_PS.
+
+        Raises:
+            ValueError: a channel has ROT_ERR but no ROT_ERR_PS (older shots), or ROT_ERR is the smaller one.
+        """
+        result = []
+        for (sub, ch), stat, total in zip(self._get_active_channels(shot, raw_data),
+                                          self._get_line_shift(shot, raw_data, 'ROT_ERR_PS'),
+                                          self._get_line_shift(shot, raw_data, 'ROT_ERR')):
+            total[total <= 0] = np.inf
+            if len(stat) != len(total) or np.any(total < stat):
+                raise ValueError(f'{sub} channel {ch:02d}: ROT_ERR_PS is missing or larger than ROT_ERR')
+            sys = np.sqrt(total**2 - np.maximum(stat, 0.0)**2)
+            stat[stat <= 0] = np.inf
+            result.append(np.stack([stat, sys]))
+        return ak.Array(result)[:, None, None, ...]
+
+    def _compose_processed_line_shift_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the total line shift uncertainty per channel (ROT_ERR, in m).
+
+        A non-positive uncertainty is masked to inf, as in shift.error.
+        """
+        result = self._get_line_shift(shot, raw_data, 'ROT_ERR')
+        for total in result:
+            total[total <= 0] = np.inf
+        return ak.Array(result)[:, None, None, ...]
+
+    def _compose_processed_line_shift_time(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose line shift time arrays per channel (in seconds)."""
+        return ak.Array(self._get_rotation_time(shot, raw_data, 'ROT'))[:, None, None, ...]
 
     def _compose_t_i_data(self, shot: int, raw_data: dict) -> ak.Array:
         """Compose ion temperature time series per channel (in eV).
@@ -1024,62 +1086,13 @@ class ChargeExchangeMapper(IDSMapper):
             result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
         return ak.Array(result)[:, None,...]
 
-    def _compose_velocity_los_data(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose the ion velocity along the line of sight per channel (ROT, in m/s).
-
-        This is the projection v . w of the ion velocity on the unit vector w that points from
-        aperture.centre to position, so it is positive for a red shift. No toroidal or poloidal
-        component is split off: that takes both profiles and the equilibrium.
-
-        Not part of the IMAS schema, which only has velocity_tor and velocity_pol.
-        """
-        return ak.Array(self._get_rotation(shot, raw_data, 'ROT'))[:, None, ...]
-
-    def _compose_velocity_los_error(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose line-of-sight velocity errors per channel (in m/s), shape (2, n_time) per channel.
-
-        Element 0: statistical uncertainty (ROT_ERR_PS)
-        Element 1: systematic uncertainty, sqrt(ROT_ERR**2 - ROT_ERR_PS**2), since ROT_ERR is the total
-
-        A non-positive statistical or total uncertainty is unphysical and masked to inf. A zero
-        systematic part is valid: some shots store ROT_ERR equal to ROT_ERR_PS.
-
-        Raises:
-            ValueError: a channel has ROT_ERR but no ROT_ERR_PS (older shots), or ROT_ERR is the smaller one.
-        """
-        result = []
-        for (sub, ch), stat, total in zip(self._get_active_channels(shot, raw_data),
-                                          self._get_rotation(shot, raw_data, 'ROT_ERR_PS'),
-                                          self._get_rotation(shot, raw_data, 'ROT_ERR')):
-            total[total <= 0] = np.inf
-            if len(stat) != len(total) or np.any(total < stat):
-                raise ValueError(f'{sub} channel {ch:02d}: ROT_ERR_PS is missing or larger than ROT_ERR')
-            sys = np.sqrt(total**2 - np.maximum(stat, 0.0)**2)
-            stat[stat <= 0] = np.inf
-            result.append(np.stack([stat, sys]))
-        return ak.Array(result)[:, None, ...]
-
-    def _compose_velocity_los_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose the total line-of-sight velocity uncertainty per channel (ROT_ERR, in m/s).
-
-        A non-positive uncertainty is masked to inf, as in velocity_los.error.
-        """
-        result = self._get_rotation(shot, raw_data, 'ROT_ERR')
-        for total in result:
-            total[total <= 0] = np.inf
-        return ak.Array(result)[:, None, ...]
-
-    def _compose_velocity_los_time(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose line-of-sight velocity time arrays per channel (in seconds)."""
-        return ak.Array(self._get_rotation_time(shot, raw_data, 'ROT'))[:, None, ...]
-
     def _compose_velocity_tor_data(self, shot: int, raw_data: dict) -> ak.Array:
         """Compose the toroidal ion velocity per channel (ROTC, in m/s).
 
         ROTC is the corrected toroidal velocity from the CER analysis, not ROT divided by the
         toroidal component of the line of sight. Empty for the vertical channels and for the
-        tangential ones without ROTC. The tree has no uncertainty for it: ROT_ERR belongs to the
-        line-of-sight velocity.
+        tangential ones without ROTC. The tree has no uncertainty for it: ROT_ERR belongs to ROT,
+        which is served as processed_line.shift.
         """
         return ak.Array(self._get_rotation(shot, raw_data, 'ROTC'))[:, None, ...]
 
