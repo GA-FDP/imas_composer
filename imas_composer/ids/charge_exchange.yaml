@@ -22,6 +22,10 @@ fields:
   - channel.position.z.time
   - channel.position.phi.data
   - channel.position.phi.time
+# aperture is taken from DD 4.1 (DD 3.41 has no lens position). With position it defines the line of sight.
+  - channel.aperture.centre.r
+  - channel.aperture.centre.z
+  - channel.aperture.centre.phi
   - channel.zeff.data
   - channel.zeff.time
 # Ion identity parsed per channel from the CALIBRATION LINEID string ('C VI 8-7' -> 12C6).
@@ -30,6 +34,8 @@ fields:
   - channel.ion.a
   - channel.ion.z_ion
   - channel.ion.z_n
+# The unshifted wavelength of the fitted line; converts velocity_los to processed_line.shift
+  - channel.spectrum.processed_line.wavelength_central
   - channel.ion.n_i_over_n_e.data
   - channel.ion.n_i_over_n_e.data_error_upper
   - channel.ion.n_i_over_n_e.time
@@ -42,11 +48,16 @@ fields:
   - channel.ion.t_i.error
   - channel.ion.t_i.data_error_upper
   - channel.ion.t_i.time
-# velocity is not a real IMAS field (it has velocity_tor and velocity_pol but the destinction depends on the beam orientation, e.g. channel)
-  - channel.ion.velocity.data
-# data_raw is not a real IMAS field either but is worth including since many channels don't have corrections
-  - channel.ion.velocity.error
-  - channel.ion.velocity.data_error_upper
-  - channel.ion.velocity.time
+# velocity_los is not an IMAS field: the DD only has velocity_tor and velocity_pol, but a chord measures one projection.
+# It is the ion velocity along the line of sight (ROT), positive from aperture.centre towards position (red shift).
+# error is [statistical, systematic] as for t_i.error; data_error_upper is their quadrature sum, the total ROT_ERR.
+  - channel.ion.velocity_los.data
+  - channel.ion.velocity_los.error
+  - channel.ion.velocity_los.data_error_upper
+  - channel.ion.velocity_los.time
+# velocity_tor is ROTC, the toroidal velocity after the corrections of the CER analysis; tangential chords only, and
+# empty for those without ROTC. The tree has no uncertainty for it.
+  - channel.ion.velocity_tor.data
+  - channel.ion.velocity_tor.time
 # total_installed_channels is not in OMAS; derived using getnci on the CALIBRATION tree
   - code.parameters.total_installed_channels
