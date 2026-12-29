@@ -1,6 +1,6 @@
 """
-Tests for the CER rotation and the line of sight it belongs to: the line shift
-channel.spectrum.processed_line.{shift, wavelength_central}, channel.ion.velocity_tor and channel.aperture.centre.
+Tests for the CER rotation and the line of sight it belongs to: channel.ion.velocity_tor, the line shift
+channel.spectrum.processed_line.{shift, wavelength_central} and channel.aperture.centre.
 
 OMAS cannot serve as the reference, since it writes ROTC of the tangential and ROT of the vertical
 channels into velocity_tor. The offline tests feed a synthetic tree through the resolve-compose loop,
@@ -19,8 +19,8 @@ from tests.conftest import TEST_SHOTS, resolve_and_compose
 
 SHOT = 200000
 CHANNEL = 'charge_exchange.channel'
-SHIFT = f'{CHANNEL}.spectrum.processed_line.shift'
 TOR = f'{CHANNEL}.ion.velocity_tor'
+SHIFT = f'{CHANNEL}.spectrum.processed_line.shift'
 APERTURE = f'{CHANNEL}.aperture.centre'
 WAVELENGTH = f'{CHANNEL}.spectrum.processed_line.wavelength_central'
 POSITION = f'{CHANNEL}.position'
@@ -91,34 +91,20 @@ def mixed_channels():
 
 
 # -----------------------------------------------------------------------------
-# Line shift and toroidal velocity
+# Toroidal velocity
 # -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize('ids_path,expected', [
-    (f'{SHIFT}.data', [[[[5e-11, -6e-11]]], [[[1e-11, 2e-11]]], [[[]]], [[[-3e-12, 4e-12]]]]),
     (f'{TOR}.data', [[[7e4, -8e4]], [[]], [[]], [[]]]),
-    (f'{SHIFT}.time', [[[[1.0, 1.005]]], [[[1.0, 1.005]]], [[[]]], [[[1.0, 1.005]]]]),
+    (f'{TOR}.error', [[[[3e3, 5e3], [4e3, 12e3]]], [[[], []]], [[[], []]], [[[], []]]]),
+    (f'{TOR}.data_error_upper', [[[5e3, 13e3]], [[]], [[]], [[]]]),
     (f'{TOR}.time', [[[1.0, 1.005]], [[]], [[]], [[]]]),
 ])
-def test_values_per_channel(mixed_channels, ids_path, expected):
-    """ROT on every chord, ROTC on tangential chords only; a missing node leaves the channel empty in place."""
+def test_velocity_tor_per_channel(mixed_channels, ids_path, expected):
+    """Only chords with ROTC have values and errors; the others stay in place and empty."""
     composed, _ = _load([ids_path, f'{CHANNEL}.identifier'], mixed_channels)
     assert list(composed[f'{CHANNEL}.identifier']) == ['T01', 'T25', 'V17', 'V18']
-    expected = ak.Array(expected)
-    assert composed[ids_path].ndim == expected.ndim
-    assert ak.to_list(ak.num(composed[ids_path], axis=-1)) == ak.to_list(ak.num(expected, axis=-1))
-    np.testing.assert_allclose(ak.flatten(composed[ids_path], axis=None), ak.flatten(expected, axis=None), rtol=1e-7)
-
-
-def test_shift_uses_the_wavelength_of_each_channel():
-    """100 km/s shifts C VI 8-7 by 1.764721 A and B V 7-6 by 1.649474 A."""
-    leaves = [{'WAVELENGTH': 5290.5}, {'WAVELENGTH': 4945.0}]
-    channels = {('TANGENTIAL', ch): _channel(times=[1000.0], leaves=leaf, ROT=[100.0])
-                for ch, leaf in zip((1, 25), leaves)}
-    composed, _ = _load([f'{SHIFT}.data', WAVELENGTH], channels)
-    np.testing.assert_allclose(ak.to_numpy(composed[f'{SHIFT}.data'])[:, 0, 0, 0], [1.764721e-10, 1.649474e-10],
-                               rtol=1e-6)
-    np.testing.assert_allclose(composed[WAVELENGTH], [[[5290.5e-10]], [[4945.0e-10]]], rtol=1e-12)
+    assert ak.to_list(composed[ids_path]) == expected
 
 
 @pytest.mark.parametrize('path,node', [(f'{SHIFT}.time', 'ROT'), (f'{TOR}.time', 'ROTC')])
@@ -132,45 +118,85 @@ def test_time_is_converted_in_float64(path, node):
 
 
 # -----------------------------------------------------------------------------
-# Uncertainty of the line shift
+# Line shift
+# -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('field,expected', [
+    ('data', [[[[5e-11, -6e-11]]], [[[1e-11, 2e-11]]], [[[]]], [[[-3e-12, 4e-12]]]]),
+    ('data_error_upper', [[[[5e-12, 13e-12]]], [[[5e-12, 13e-12]]], [[[]]], [[[5e-12, 13e-12]]]]),
+    ('time', [[[[1.0, 1.005]]], [[[1.0, 1.005]]], [[[]]], [[[1.0, 1.005]]]]),
+])
+def test_shift_per_channel(mixed_channels, field, expected):
+    """ROT is served on every chord that has it, with or without ROTC; the others stay in place and empty."""
+    composed, _ = _load([f'{SHIFT}.{field}'], mixed_channels)
+    composed, expected = composed[f'{SHIFT}.{field}'], ak.Array(expected)
+    assert composed.ndim == expected.ndim
+    assert ak.to_list(ak.num(composed, axis=-1)) == ak.to_list(ak.num(expected, axis=-1))
+    np.testing.assert_allclose(ak.flatten(composed, axis=None), ak.flatten(expected, axis=None), rtol=1e-7)
+
+
+def test_shift_uses_the_wavelength_of_each_channel():
+    """100 km/s shifts C VI 8-7 by 1.764721 A and B V 7-6 by 1.649474 A."""
+    leaves = [{'WAVELENGTH': 5290.5}, {'WAVELENGTH': 4945.0}]
+    channels = {('TANGENTIAL', ch): _channel(times=[1000.0], leaves=leaf, ROT=[100.0])
+                for ch, leaf in zip((1, 25), leaves)}
+    composed, _ = _load([f'{SHIFT}.data', WAVELENGTH], channels)
+    np.testing.assert_allclose(ak.to_numpy(composed[f'{SHIFT}.data'])[:, 0, 0, 0], [1.764721e-10, 1.649474e-10],
+                               rtol=1e-6)
+    np.testing.assert_allclose(composed[WAVELENGTH], [[[5290.5e-10]], [[4945.0e-10]]], rtol=1e-12)
+
+
+# -----------------------------------------------------------------------------
+# Uncertainty
 # -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize('total,statistical,error,error_upper', [
-    (5.0, 3.0, [3e-12, 4e-12], 5e-12),       # 3-4-5
-    (13.0, 5.0, [5e-12, 12e-12], 13e-12),    # 5-12-13
-    (2.0, 2.0, [2e-12, 0.0], 2e-12),         # no systematic part is valid
-    (2.0, 0.0, [np.inf, 2e-12], 2e-12),
-    (2.0, -1.0, [np.inf, 2e-12], 2e-12),
-    (0.0, 1.0, [1e-12, np.inf], np.inf),
-    (-1.0, 1.0, [1e-12, np.inf], np.inf),
+    (5.0, 3.0, [3e3, 4e3], 5e3),             # 3-4-5
+    (13.0, 5.0, [5e3, 12e3], 13e3),          # 5-12-13
+    (2.0, 2.0, [2e3, 0.0], 2e3),             # no systematic part is valid
+    (2.0, 0.0, [np.inf, 2e3], 2e3),
+    (2.0, -1.0, [np.inf, 2e3], 2e3),
+    (0.0, 1.0, [1e3, np.inf], np.inf),
+    (-1.0, 1.0, [1e3, np.inf], np.inf),
 ])
 def test_error_split(total, statistical, error, error_upper):
     """ROT_ERR is the total: the systematic part is what the statistical one leaves in quadrature."""
-    channels = {('TANGENTIAL', 1): _channel(times=[1000.0], ROT=[9.0], ROT_ERR=[total], ROT_ERR_PS=[statistical])}
-    composed, _ = _load([f'{SHIFT}.error', f'{SHIFT}.data_error_upper'], channels)
-    np.testing.assert_allclose(ak.to_numpy(composed[f'{SHIFT}.error'])[0, 0, 0, :, 0], error, rtol=1e-7)
-    np.testing.assert_allclose(composed[f'{SHIFT}.data_error_upper'][0, 0, 0, 0], error_upper, rtol=1e-7)
+    channels = {('TANGENTIAL', 1): _channel(times=[1000.0], ROTC=[9.0], ROT_ERR=[total], ROT_ERR_PS=[statistical])}
+    composed, _ = _load([f'{TOR}.error', f'{TOR}.data_error_upper'], channels)
+    np.testing.assert_allclose(ak.to_numpy(composed[f'{TOR}.error'])[0, 0, :, 0], error, rtol=1e-12)
+    assert composed[f'{TOR}.data_error_upper'][0, 0, 0] == error_upper
 
 
-def test_channel_without_rot_has_empty_errors(mixed_channels):
-    composed, _ = _load([f'{SHIFT}.error', f'{SHIFT}.data_error_upper'], mixed_channels)
-    assert ak.to_list(composed[f'{SHIFT}.error'][2]) == [[[[], []]]]
-    assert ak.to_list(composed[f'{SHIFT}.data_error_upper'][2]) == [[[]]]
+def test_shift_error_is_the_scaled_rotation_error(mixed_channels):
+    """The split itself is the one of velocity_tor.error; the shift has it on every chord with ROT."""
+    composed, _ = _load([f'{SHIFT}.error'], mixed_channels)
+    error = composed[f'{SHIFT}.error']
+    for i in (0, 1, 3):
+        np.testing.assert_allclose(ak.to_numpy(error[i])[0, 0], [[3e-12, 5e-12], [4e-12, 12e-12]], rtol=1e-7)
+    assert ak.to_list(error[2]) == [[[[], []]]]
 
 
 @pytest.mark.parametrize('n_times', [1, 2])
 def test_older_shot_without_statistical_error(n_times):
     """Without ROT_ERR_PS the total cannot be split: error is NoData, while data_error_upper is still served."""
-    channels = {('TANGENTIAL', 1): _channel(times=[1000.0] * n_times, ROT=[9.0] * n_times, ROT_ERR=[2.0] * n_times)}
-    composed, _ = _load([f'{SHIFT}.error', f'{SHIFT}.data_error_upper'], channels)
-    assert isinstance(composed[f'{SHIFT}.error'], NoData)
-    np.testing.assert_allclose(ak.to_numpy(composed[f'{SHIFT}.data_error_upper']), [[[[2e-12] * n_times]]], rtol=1e-7)
+    channels = {('TANGENTIAL', 1): _channel(times=[1000.0] * n_times, ROTC=[9.0] * n_times, ROT_ERR=[2.0] * n_times)}
+    composed, _ = _load([f'{TOR}.error', f'{TOR}.data_error_upper'], channels)
+    assert isinstance(composed[f'{TOR}.error'], NoData)
+    assert ak.to_list(composed[f'{TOR}.data_error_upper']) == [[[2e3] * n_times]]
 
 
 def test_total_below_statistical_error_raises():
-    channels = {('VERTICAL', 7): _channel(times=[1000.0], ROT=[9.0], ROT_ERR=[1.0], ROT_ERR_PS=[2.0])}
-    with pytest.raises(ValueError, match='VERTICAL channel 07: ROT_ERR_PS is missing or larger'):
-        _load([f'{SHIFT}.error'], channels)
+    channels = {('TANGENTIAL', 7): _channel(times=[1000.0], ROTC=[9.0], ROT_ERR=[1.0], ROT_ERR_PS=[2.0])}
+    with pytest.raises(ValueError, match='TANGENTIAL channel 07: ROT_ERR_PS is missing or larger'):
+        _load([f'{TOR}.error'], channels)
+
+
+@pytest.mark.parametrize('field', ['error', 'data_error_upper'])
+def test_error_of_another_length_raises(field):
+    """An error must not be attributed to the wrong sample."""
+    channels = {('TANGENTIAL', 7): _channel(ROTC=[9.0, 8.0], ROT_ERR=[2.0] * 3, ROT_ERR_PS=[1.0] * 3)}
+    with pytest.raises(ValueError, match='TANGENTIAL channel 07: 2 ROTC but 3 ROT_ERR samples'):
+        _load([f'{TOR}.{field}'], channels)
 
 
 # -----------------------------------------------------------------------------
@@ -267,6 +293,8 @@ ALL_CHANNELS = [('TANGENTIAL', 1), ('TANGENTIAL', 25), ('VERTICAL', 17), ('VERTI
     (f'{SHIFT}.data_error_upper', _node, ['ROT_ERR'], ['WAVELENGTH'], ALL_CHANNELS),
     (f'{SHIFT}.time', lambda *node: f'dim_of({_node(*node)}, 0)', ['ROT'], [], ALL_CHANNELS),
     (f'{TOR}.data', _node, ['ROTC'], [], ALL_CHANNELS[:2]),
+    (f'{TOR}.error', _node, ['ROTC', 'ROT_ERR', 'ROT_ERR_PS'], [], ALL_CHANNELS[:2]),
+    (f'{TOR}.data_error_upper', _node, ['ROTC', 'ROT_ERR'], [], ALL_CHANNELS[:2]),
     (f'{TOR}.time', lambda *node: f'dim_of({_node(*node)}, 0)', ['ROTC'], [], ALL_CHANNELS[:2]),
     (f'{APERTURE}.r', _node, [], ['LENS_R'], ALL_CHANNELS),
     (f'{APERTURE}.z', _node, [], ['LENS_Z'], ALL_CHANNELS),
@@ -274,6 +302,7 @@ ALL_CHANNELS = [('TANGENTIAL', 1), ('TANGENTIAL', 25), ('VERTICAL', 17), ('VERTI
     (WAVELENGTH, _node, [], ['WAVELENGTH'], ALL_CHANNELS),
 ])
 def test_field_requests_only_its_own_nodes(mixed_channels, ids_path, path_fn, nodes, leaves, channels):
+    """The errors of velocity_tor need ROTC to know which chords have a value."""
     _, requested = _load([ids_path], mixed_channels)
     expected = {path_fn(sub, ch, node) for sub, ch in channels for node in nodes}
     expected |= {_leaf(sub, ch, leaf) for sub, ch in channels for leaf in leaves}
@@ -291,8 +320,8 @@ def shot(request):
 
 @pytest.fixture(scope='module')
 def composed_shot(shot):
-    paths = [*GEOMETRY_PATHS, f'{CHANNEL}.identifier', WAVELENGTH, f'{SHIFT}.data', f'{SHIFT}.error',
-             f'{SHIFT}.data_error_upper', f'{TOR}.data']
+    paths = [*GEOMETRY_PATHS, f'{CHANNEL}.identifier', WAVELENGTH]
+    paths += [f'{path}.{x}' for path in (SHIFT, TOR) for x in ('data', 'error', 'data_error_upper', 'time')]
     return resolve_and_compose(ImasComposer(), paths, shot)
 
 
@@ -338,14 +367,18 @@ def test_shift_matches_the_fitted_line_position(shot, composed_shot):
 
 @pytest.mark.integration
 @pytest.mark.requires_mdsplus
-def test_error_components_add_up_to_the_total(composed_shot):
-    """No sample has ROT_ERR below ROT_ERR_PS, which would raise, and none is masked."""
-    error = composed_shot[f'{SHIFT}.error']
-    n_samples = ak.count(composed_shot[f'{SHIFT}.data'])
-    assert ak.count(error) == 2 * n_samples
+@pytest.mark.parametrize('path', [TOR, SHIFT])
+def test_error_components_add_up_to_the_total(composed_shot, path):
+    """Every value has an error, none is masked, and no sample has ROT_ERR below ROT_ERR_PS, which would raise."""
+    data, error, total = (composed_shot[f'{path}.{x}'] for x in ('data', 'error', 'data_error_upper'))
+    n_samples = ak.to_list(ak.num(data, axis=-1))
+    assert ak.sum(n_samples) > 0
+    assert ak.to_list(ak.num(total, axis=-1)) == n_samples
+    assert ak.to_list(ak.num(error[..., 0, :], axis=-1)) == n_samples
+    assert ak.to_list(ak.num(composed_shot[f'{path}.time'], axis=-1)) == n_samples
     assert np.all(np.isfinite(ak.to_numpy(ak.flatten(error, axis=None))))
-    total = ak.to_numpy(ak.flatten(composed_shot[f'{SHIFT}.data_error_upper'], axis=None))
-    np.testing.assert_allclose(np.sqrt(ak.to_numpy(ak.flatten(ak.sum(error**2, axis=-2), axis=None))), total)
+    np.testing.assert_allclose(np.sqrt(ak.to_numpy(ak.flatten(ak.sum(error**2, axis=-2), axis=None))),
+                               ak.to_numpy(ak.flatten(total, axis=None)))
 
 
 @pytest.mark.integration

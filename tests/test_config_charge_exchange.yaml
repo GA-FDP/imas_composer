@@ -13,6 +13,8 @@ skip_fields: {
   "charge_exchange.channel.ion.n_i.data_error_upper": "Not mapped in OMAS due to missing NZ(system)*_ERR entries.",
   "charge_exchange.channel.ion.t_i.error": "OMAS does not support error",
   "charge_exchange.channel.ion.velocity_tor.data": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
+  "charge_exchange.channel.ion.velocity_tor.error": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
+  "charge_exchange.channel.ion.velocity_tor.data_error_upper": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
   "charge_exchange.channel.ion.velocity_tor.time": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
   "charge_exchange.channel.aperture.centre.r": "OMAS does not map the lens position",
   "charge_exchange.channel.aperture.centre.z": "OMAS does not map the lens position",
