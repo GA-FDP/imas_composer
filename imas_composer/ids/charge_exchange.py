@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Tuple
 import re
 import numpy as np
 import awkward as ak
+from scipy.constants import speed_of_light
 
 from ..core import RequirementStage, Requirement, IDSEntrySpec
 from .base import IDSMapper
@@ -127,7 +128,11 @@ class ChargeExchangeMapper(IDSMapper):
 
         Lives in the CALIBRATION subtree, which is analysis-type independent.
         """
-        return f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:LINEID'
+        return self._calibration_path(sub, ch, 'LINEID')
+
+    def _calibration_path(self, sub: str, ch: int, leaf: str) -> str:
+        """MDSplus path of one CALIBRATION leaf of a channel; independent of the analysis type."""
+        return f'\\IONS::TOP.CER.CALIBRATION.{sub}.CHANNEL{ch:02d}:{leaf}'
 
     def _zeff_path(self) -> str:
         """MDSplus path for bulk ZEFF data — flattened array covering all channels."""
@@ -266,6 +271,38 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
+        self.specs["charge_exchange._rotation_data"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT')),
+            ids_path="charge_exchange._rotation_data",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._rotation_error"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR')),
+            ids_path="charge_exchange._rotation_error",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._rotation_error_statistical"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR_PS')),
+            ids_path="charge_exchange._rotation_error_statistical",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._rotation_time"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_time_path(s, c, 'ROT')),
+            ids_path="charge_exchange._rotation_time",
+            docs_file=self.DOCS_PATH
+        )
+
         self.specs["charge_exchange._velocity_tor_data"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
@@ -299,6 +336,38 @@ class ChargeExchangeMapper(IDSMapper):
             derive_requirements=self._make_derive_fn(lambda s, c: self._cer_time_path(s, c, 'ROTC'),
                                                      self._get_tangential_channels),
             ids_path="charge_exchange._velocity_tor_time",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._lens_r"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._calibration_path(s, c, 'LENS_R')),
+            ids_path="charge_exchange._lens_r",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._lens_z"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._calibration_path(s, c, 'LENS_Z')),
+            ids_path="charge_exchange._lens_z",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._lens_phi"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._calibration_path(s, c, 'LENS_PHI')),
+            ids_path="charge_exchange._lens_phi",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange._wavelength"] = IDSEntrySpec(
+            stage=RequirementStage.DERIVED,
+            depends_on=_active_deps,
+            derive_requirements=self._make_derive_fn(lambda s, c: self._calibration_path(s, c, 'WAVELENGTH')),
+            ids_path="charge_exchange._wavelength",
             docs_file=self.DOCS_PATH
         )
 
@@ -463,6 +532,74 @@ class ChargeExchangeMapper(IDSMapper):
             depends_on=["charge_exchange._position_time"],
             compose=self._compose_position_time,
             ids_path="charge_exchange.channel.position.phi.time",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.aperture.centre.r"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._lens_r"],
+            compose=self._compose_aperture_centre_r,
+            ids_path="charge_exchange.channel.aperture.centre.r",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.aperture.centre.z"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._lens_z"],
+            compose=self._compose_aperture_centre_z,
+            ids_path="charge_exchange.channel.aperture.centre.z",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.aperture.centre.phi"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._lens_phi"],
+            compose=self._compose_aperture_centre_phi,
+            ids_path="charge_exchange.channel.aperture.centre.phi",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.wavelength_central"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._wavelength"],
+            compose=self._compose_processed_line_wavelength_central,
+            ids_path="charge_exchange.channel.spectrum.processed_line.wavelength_central",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.data"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_data",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_data,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.data",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.error"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_error",
+                                       "charge_exchange._rotation_error_statistical",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_error,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.error",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.data_error_upper"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_error",
+                                       "charge_exchange._wavelength"],
+            compose=self._compose_processed_line_shift_data_error_upper,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.data_error_upper",
+            docs_file=self.DOCS_PATH
+        )
+
+        self.specs["charge_exchange.channel.spectrum.processed_line.shift.time"] = IDSEntrySpec(
+            stage=RequirementStage.COMPUTED,
+            depends_on=_active_deps + ["charge_exchange._rotation_time"],
+            compose=self._compose_processed_line_shift_time,
+            ids_path="charge_exchange.channel.spectrum.processed_line.shift.time",
             docs_file=self.DOCS_PATH
         )
 
@@ -702,6 +839,20 @@ class ChargeExchangeMapper(IDSMapper):
         """Return the active TANGENTIAL channels; ROTC is empty for the VERTICAL ones."""
         return [(sub, ch) for sub, ch in self._get_active_channels(shot, raw_data) if sub == 'TANGENTIAL']
 
+    def _get_calibration_values(self, shot: int, raw_data: dict, leaf: str) -> np.ndarray:
+        """Return one scalar CALIBRATION leaf for each active channel.
+
+        Raises:
+            ValueError: an active channel has no such leaf.
+        """
+        result = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            val = self._lookup(raw_data, shot, self._calibration_path(sub, ch, leaf))
+            if val is None:
+                raise ValueError(f'{sub} channel {ch:02d}: {leaf} is missing')
+            result.append(np.asarray(val).item())
+        return np.array(result)
+
     def _get_rotation(self, shot: int, raw_data: dict, node: str) -> List[np.ndarray]:
         """Return a rotation node (km/s in the tree) in m/s for each active channel, empty where it is missing."""
         result = []
@@ -748,6 +899,15 @@ class ChargeExchangeMapper(IDSMapper):
             stat[stat <= 0] = np.inf
             result.append(np.stack([stat, sys]))
         return result
+
+    def _to_line_shift(self, shot: int, raw_data: dict, rotation: List[np.ndarray]) -> List[np.ndarray]:
+        """Convert ROT or its errors in m/s to a wavelength shift in m for each active channel.
+
+        The CER analysis obtains them from the fitted line position with the non-relativistic
+        Doppler formula; this undoes that conversion.
+        """
+        wavelength = self._get_calibration_values(shot, raw_data, 'WAVELENGTH') * 1.e-10
+        return [rot * (lam / speed_of_light) for rot, lam in zip(rotation, wavelength)]
 
     def _match_rotc(self, shot: int, raw_data: dict, errors: List[np.ndarray]) -> List[np.ndarray]:
         """Return the errors of ROT for the channels with ROTC, and empty ones for the channels without.
@@ -869,6 +1029,52 @@ class ChargeExchangeMapper(IDSMapper):
             val = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'VIEW_PHI'))
             result.append(np.atleast_1d(val) * -np.pi / 180.0)
         return ak.Array(result)
+
+    def _compose_aperture_centre_r(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the lens major radius per channel (in meters)."""
+        return self._get_calibration_values(shot, raw_data, 'LENS_R')
+
+    def _compose_aperture_centre_z(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the lens height per channel (in meters)."""
+        return self._get_calibration_values(shot, raw_data, 'LENS_Z')
+
+    def _compose_aperture_centre_phi(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the lens toroidal angle per channel (in radians, COCOS 11).
+
+        LENS_PHI is in degrees with the sign of VIEW_PHI, so it is converted as position.phi is.
+        """
+        return self._get_calibration_values(shot, raw_data, 'LENS_PHI') * -np.pi / 180.0
+
+    def _compose_processed_line_wavelength_central(self, shot: int, raw_data: dict) -> np.ndarray:
+        """Compose the unshifted wavelength of the fitted line per channel (Angstrom in the tree, in meters)."""
+        return self._get_calibration_values(shot, raw_data, 'WAVELENGTH')[:, None, None] * 1.e-10
+
+    def _compose_processed_line_shift_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the shift of the fitted line from wavelength_central per channel (in m), from ROT.
+
+        Positive for a red shift, i.e. for motion from aperture.centre towards position. It is the
+        measured shift without corrections: besides the ion velocity along the line of sight it
+        contains the apparent velocity from the energy dependence of the charge exchange cross-section.
+        """
+        rotation = self._get_rotation(shot, raw_data, 'ROT')
+        return ak.Array(self._to_line_shift(shot, raw_data, rotation))[:, None, None, ...]
+
+    def _compose_processed_line_shift_error(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose line shift errors per channel (in m), shape (2, n_time) per channel.
+
+        Elements are [statistical, systematic], see _get_rotation_error.
+        """
+        error = self._get_rotation_error(shot, raw_data)
+        return ak.Array(self._to_line_shift(shot, raw_data, error))[:, None, None, ...]
+
+    def _compose_processed_line_shift_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the total line shift uncertainty per channel (ROT_ERR, in m)."""
+        error = self._get_rotation_total_error(shot, raw_data)
+        return ak.Array(self._to_line_shift(shot, raw_data, error))[:, None, None, ...]
+
+    def _compose_processed_line_shift_time(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose line shift time arrays per channel (in seconds)."""
+        return ak.Array(self._get_rotation_time(shot, raw_data, 'ROT'))[:, None, None, ...]
 
     def _compose_t_i_data(self, shot: int, raw_data: dict) -> ak.Array:
         """Compose ion temperature time series per channel (in eV).

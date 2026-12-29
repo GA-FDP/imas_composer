@@ -16,6 +16,14 @@ skip_fields: {
   "charge_exchange.channel.ion.velocity_tor.error": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
   "charge_exchange.channel.ion.velocity_tor.data_error_upper": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
   "charge_exchange.channel.ion.velocity_tor.time": "OMAS writes ROTC (tangential) and ROT (vertical) into velocity_tor; see test_charge_exchange_velocity.py",
+  "charge_exchange.channel.aperture.centre.r": "OMAS does not map the lens position",
+  "charge_exchange.channel.aperture.centre.z": "OMAS does not map the lens position",
+  "charge_exchange.channel.aperture.centre.phi": "OMAS does not map the lens position",
+  "charge_exchange.channel.spectrum.processed_line.wavelength_central": "OMAS does not map the processed line",
+  "charge_exchange.channel.spectrum.processed_line.shift.data": "OMAS does not map the processed line",
+  "charge_exchange.channel.spectrum.processed_line.shift.error": "OMAS does not map the processed line",
+  "charge_exchange.channel.spectrum.processed_line.shift.data_error_upper": "OMAS does not map the processed line",
+  "charge_exchange.channel.spectrum.processed_line.shift.time": "OMAS does not map the processed line",
   "charge_exchange.code.parameters.total_installed_channels": "OMAS does not provide this"
 }
 
