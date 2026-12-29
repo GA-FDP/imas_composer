@@ -42,11 +42,12 @@ fields:
   - channel.ion.t_i.error
   - channel.ion.t_i.data_error_upper
   - channel.ion.t_i.time
-# velocity is not a real IMAS field (it has velocity_tor and velocity_pol but the destinction depends on the beam orientation, e.g. channel)
-  - channel.ion.velocity.data
-# data_raw is not a real IMAS field either but is worth including since many channels don't have corrections
-  - channel.ion.velocity.error
-  - channel.ion.velocity.data_error_upper
-  - channel.ion.velocity.time
+# velocity_tor is ROTC, the toroidal velocity after the corrections of the CER analysis; tangential chords only, and
+# empty for those without ROTC. The tree has no uncertainty for ROTC, so error and data_error_upper are those of ROT.
+# error is [statistical, systematic] as for t_i.error; data_error_upper is their quadrature sum, the total ROT_ERR.
+  - channel.ion.velocity_tor.data
+  - channel.ion.velocity_tor.error
+  - channel.ion.velocity_tor.data_error_upper
+  - channel.ion.velocity_tor.time
 # total_installed_channels is not in OMAS; derived using getnci on the CALIBRATION tree
   - code.parameters.total_installed_channels

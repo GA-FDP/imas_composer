@@ -114,21 +114,13 @@ class ChargeExchangeMapper(IDSMapper):
     # MDSplus path helpers
     # -------------------------------------------------------------------------
 
-    def _handle_ROTC(self, sub:str, node: str):
-        new_node = node
-        if node == "ROTC" and sub == "VERTICAL":
-            new_node = "ROT"
-        return new_node
-
     def _cer_path(self, sub: str, ch: int, node: str) -> str:
         """Full MDSplus path for a CER channel node."""
-        new_node = self._handle_ROTC(sub, node)
-        return f'\\IONS::TOP.CER.{self.analysis_type}.{sub}.CHANNEL{ch:02d}.{new_node}'
+        return f'\\IONS::TOP.CER.{self.analysis_type}.{sub}.CHANNEL{ch:02d}.{node}'
 
     def _cer_time_path(self, sub: str, ch: int, node: str) -> str:
         """MDSplus dim_of expression for CER channel node time (returns milliseconds)."""
-        new_node = self._handle_ROTC(sub, node)
-        return f'dim_of({self._cer_path(sub, ch, new_node)}, 0)'
+        return f'dim_of({self._cer_path(sub, ch, node)}, 0)'
 
     def _lineid_path(self, sub: str, ch: int) -> str:
         """MDSplus path for a channel's spectral line identification, e.g. 'C VI 8-7'.
@@ -274,38 +266,42 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_data"] = IDSEntrySpec(
+        self.specs["charge_exchange._velocity_tor_data"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
-            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROTC'), self._get_active_channels),
-            ids_path="charge_exchange._velocity_data",
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROTC'),
+                                                     self._get_tangential_channels),
+            ids_path="charge_exchange._velocity_tor_data",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_error"] = IDSEntrySpec(
+        self.specs["charge_exchange._velocity_tor_error"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
-            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR'), self._get_active_channels),
-            ids_path="charge_exchange._velocity_error",
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR'),
+                                                     self._get_tangential_channels),
+            ids_path="charge_exchange._velocity_tor_error",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_error_statistical"] = IDSEntrySpec(
+        self.specs["charge_exchange._velocity_tor_error_statistical"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
-            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR_PS'), self._get_active_channels),
-            ids_path="charge_exchange._velocity_error_statistical",
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_path(s, c, 'ROT_ERR_PS'),
+                                                     self._get_tangential_channels),
+            ids_path="charge_exchange._velocity_tor_error_statistical",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange._velocity_time"] = IDSEntrySpec(
+        self.specs["charge_exchange._velocity_tor_time"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
-            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_time_path(s, c, 'ROTC'), 
-                                                     self._get_active_channels),
-            ids_path="charge_exchange._velocity_time",
+            derive_requirements=self._make_derive_fn(lambda s, c: self._cer_time_path(s, c, 'ROTC'),
+                                                     self._get_tangential_channels),
+            ids_path="charge_exchange._velocity_tor_time",
             docs_file=self.DOCS_PATH
         )
+
         self.specs["charge_exchange._lineid"] = IDSEntrySpec(
             stage=RequirementStage.DERIVED,
             depends_on=_active_deps,
@@ -606,43 +602,41 @@ class ChargeExchangeMapper(IDSMapper):
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange.channel.ion.velocity.data"] = IDSEntrySpec(
+        self.specs["charge_exchange.channel.ion.velocity_tor.data"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_data"],
-            compose=self._compose_velocity_data,
-            ids_path="charge_exchange.channel.ion.velocity.data",
+            depends_on=_active_deps + ["charge_exchange._velocity_tor_data"],
+            compose=self._compose_velocity_tor_data,
+            ids_path="charge_exchange.channel.ion.velocity_tor.data",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange.channel.ion.velocity.error"] = IDSEntrySpec(
+        self.specs["charge_exchange.channel.ion.velocity_tor.error"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_data", 
-                                       "charge_exchange._velocity_error", 
-                                       "charge_exchange._velocity_error_statistical"],
-            compose=self._compose_velocity_error,
-            ids_path="charge_exchange.channel.ion.velocity.error",
+            depends_on=_active_deps + ["charge_exchange._velocity_tor_data",
+                                       "charge_exchange._velocity_tor_error",
+                                       "charge_exchange._velocity_tor_error_statistical"],
+            compose=self._compose_velocity_tor_error,
+            ids_path="charge_exchange.channel.ion.velocity_tor.error",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange.channel.ion.velocity.data_error_upper"] = IDSEntrySpec(
+        self.specs["charge_exchange.channel.ion.velocity_tor.data_error_upper"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_data", 
-                                       "charge_exchange._velocity_error", 
-                                       "charge_exchange._velocity_error_statistical"],
-            compose=self._compose_velocity_data_error_upper,
-            ids_path="charge_exchange.channel.ion.velocity.data_error_upper",
+            depends_on=_active_deps + ["charge_exchange._velocity_tor_data",
+                                       "charge_exchange._velocity_tor_error"],
+            compose=self._compose_velocity_tor_data_error_upper,
+            ids_path="charge_exchange.channel.ion.velocity_tor.data_error_upper",
             docs_file=self.DOCS_PATH
         )
 
-        self.specs["charge_exchange.channel.ion.velocity.time"] = IDSEntrySpec(
+        self.specs["charge_exchange.channel.ion.velocity_tor.time"] = IDSEntrySpec(
             stage=RequirementStage.COMPUTED,
-            depends_on=_active_deps + ["charge_exchange._velocity_time"],
-            compose=self._compose_velocity_time,
-            ids_path="charge_exchange.channel.ion.velocity.time",
+            depends_on=_active_deps + ["charge_exchange._velocity_tor_time"],
+            compose=self._compose_velocity_tor_time,
+            ids_path="charge_exchange.channel.ion.velocity_tor.time",
             docs_file=self.DOCS_PATH
         )
 
-        # Total installed channels: count nodes with data in the CALIBRATION tree (analysis-type independent)
         self.specs["charge_exchange._tangential_installed"] = IDSEntrySpec(
             stage=RequirementStage.DIRECT,
             static_requirements=[
@@ -703,6 +697,71 @@ class ChargeExchangeMapper(IDSMapper):
     def _get_active_channels(self, shot: int, raw_data: dict) -> List[Tuple[str, int]]:
         """Return (sub, ch) pairs for channels that have TIME data."""
         return self._get_active_by_node(shot, raw_data, self._get_active_path)
+
+    def _get_tangential_channels(self, shot: int, raw_data: dict) -> List[Tuple[str, int]]:
+        """Return the active TANGENTIAL channels; ROTC is empty for the VERTICAL ones."""
+        return [(sub, ch) for sub, ch in self._get_active_channels(shot, raw_data) if sub == 'TANGENTIAL']
+
+    def _get_rotation(self, shot: int, raw_data: dict, node: str) -> List[np.ndarray]:
+        """Return a rotation node (km/s in the tree) in m/s for each active channel, empty where it is missing."""
+        result = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            val = self._lookup(raw_data, shot, self._cer_path(sub, ch, node))
+            result.append(np.atleast_1d(val).astype(float) * 1000.0 if val is not None else np.array([]))
+        return result
+
+    def _get_rotation_time(self, shot: int, raw_data: dict, node: str) -> List[np.ndarray]:
+        """Return the time base of a rotation node in seconds for each active channel, empty where it is missing."""
+        result = []
+        for sub, ch in self._get_active_channels(shot, raw_data):
+            val = self._lookup(raw_data, shot, self._cer_time_path(sub, ch, node))
+            result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
+        return result
+
+    def _get_rotation_total_error(self, shot: int, raw_data: dict) -> List[np.ndarray]:
+        """Return the total uncertainty of ROT (ROT_ERR) in m/s for each active channel, inf where not positive."""
+        result = self._get_rotation(shot, raw_data, 'ROT_ERR')
+        for total in result:
+            total[total <= 0] = np.inf
+        return result
+
+    def _get_rotation_error(self, shot: int, raw_data: dict) -> List[np.ndarray]:
+        """Return the uncertainty of ROT in m/s for each active channel, shape (2, n_time).
+
+        Element 0: statistical uncertainty (ROT_ERR_PS); on newer shots the tree value also holds
+                   the small uncertainty of the wavelength fiducial
+        Element 1: systematic uncertainty, sqrt(ROT_ERR**2 - ROT_ERR_PS**2), since ROT_ERR is the total
+
+        A non-positive statistical or total uncertainty is unphysical and masked to inf. A zero
+        systematic part is valid: some shots store ROT_ERR equal to ROT_ERR_PS.
+
+        Raises:
+            ValueError: a channel has ROT_ERR but no ROT_ERR_PS (older shots), or ROT_ERR is the smaller one.
+        """
+        result = []
+        for (sub, ch), stat, total in zip(self._get_active_channels(shot, raw_data),
+                                          self._get_rotation(shot, raw_data, 'ROT_ERR_PS'),
+                                          self._get_rotation_total_error(shot, raw_data)):
+            if len(stat) != len(total) or np.any(total < stat):
+                raise ValueError(f'{sub} channel {ch:02d}: ROT_ERR_PS is missing or larger than ROT_ERR')
+            sys = np.sqrt(total**2 - np.maximum(stat, 0.0)**2)
+            stat[stat <= 0] = np.inf
+            result.append(np.stack([stat, sys]))
+        return result
+
+    def _match_rotc(self, shot: int, raw_data: dict, errors: List[np.ndarray]) -> List[np.ndarray]:
+        """Return the errors of ROT for the channels with ROTC, and empty ones for the channels without.
+
+        Raises:
+            ValueError: a channel has ROTC but no errors of the same length.
+        """
+        result = []
+        for (sub, ch), rotc, error in zip(self._get_active_channels(shot, raw_data),
+                                          self._get_rotation(shot, raw_data, 'ROTC'), errors):
+            if len(rotc) and error.shape[-1] != len(rotc):
+                raise ValueError(f'{sub} channel {ch:02d}: {len(rotc)} ROTC but {error.shape[-1]} ROT_ERR samples')
+            result.append(error[..., :len(rotc)])
+        return result
 
     def _get_array_order(self, shot: int, raw_data: dict) -> List[str]:
         """Return the names of CER systems/channels in the order stored."""
@@ -880,65 +939,34 @@ class ChargeExchangeMapper(IDSMapper):
             result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
         return ak.Array(result)[:, None,...]
 
-    def _compose_velocity_data(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose velocity time series per channel (in m/s).
+    def _compose_velocity_tor_data(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the toroidal ion velocity per channel (ROTC, in m/s).
 
-        TANGENTIAL uses ROTC node; VERTICAL uses ROT node (because ROTC is missing).
-
-        This is not part of the IMAS schema, which only has velocity_tor and velocity_pol.
-        The direction will depend on the beam orientation and should be extracted accordingly.
+        ROTC is the corrected toroidal velocity from the CER analysis, not ROT (the velocity along the
+        line of sight) divided by the toroidal component of the line of sight. Empty for the vertical
+        channels and for the tangential ones without ROTC.
         """
-        active = self._get_active_channels(shot, raw_data)
-        result = []
-        for sub, ch in active:
-            val = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'ROTC'))
-            if val is not None:
-                result.append(np.atleast_1d(val) * 1000.0)  # km/s → m/s
-            else:
-                result.append([])
-        return ak.Array(result)[:, None,...]
+        return ak.Array(self._get_rotation(shot, raw_data, 'ROTC'))[:, None, ...]
 
+    def _compose_velocity_tor_error(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose toroidal ion velocity errors per channel (in m/s), shape (2, n_time) per channel.
 
-    def _compose_velocity_error(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose velocity errors per channel (in m/s), shape (2, n_time) per channel.
-
-        Element 0: statistical uncertainty (ROT_ERR_PS)
-        Element 1: systematic uncertainty (ROT_ERR)
-
-        This is not part of the IMAS schema, which only has velocity_tor and velocity_pol.
-        The direction will depend on the beam orientation and should be extracted accordingly.
+        Elements are [statistical, systematic], see _get_rotation_error. The tree has no uncertainty
+        for ROTC, so this is the one of ROT. It is not projected on the toroidal direction, which
+        would raise it by a few percent, and does not cover the corrections in ROTC.
         """
-        active = self._get_active_channels(shot, raw_data)
-        active_velocity = self._get_active_channels(shot, raw_data)
-        result = []
-        for sub, ch in active:
-            val = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'ROTC'))
-            stat = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'ROT_ERR_PS'))
-            sys = self._lookup(raw_data, shot, self._cer_path(sub, ch, 'ROT_ERR'))
-            if val is not None:
-                stat_arr = np.atleast_1d(stat) * 1000.0 if stat is not None else np.array([])
-                sys_arr = np.atleast_1d(sys) * 1000.0 if sys is not None else np.array([])
-                result.append(np.stack([stat_arr, sys_arr]))
-            else:
-                result.append(np.stack([[], []]))
-        return ak.Array(result)[:, None,...]
+        return ak.Array(self._match_rotc(shot, raw_data, self._get_rotation_error(shot, raw_data)))[:, None, ...]
 
-    def _compose_velocity_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose total velocity uncertainty per channel (sum of statistical and systematic, in m/s)."""
-        return ak.sum(self._compose_velocity_error(shot, raw_data), axis=-2)
+    def _compose_velocity_tor_data_error_upper(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose the total toroidal ion velocity uncertainty per channel (ROT_ERR, in m/s).
 
-    def _compose_velocity_time(self, shot: int, raw_data: dict) -> ak.Array:
-        """Compose velocity time arrays per channel (in seconds).
-
-        This is not part of the IMAS schema, which only has velocity_tor and velocity_pol.
-        The direction will depend on the beam orientation and should be extracted accordingly.
+        This is the uncertainty of ROT, as in velocity_tor.error.
         """
-        active = self._get_active_channels(shot, raw_data)
-        result = []
-        for sub, ch in active:
-            val = self._lookup(raw_data, shot, self._cer_time_path(sub, ch, 'ROTC'))
-            result.append(np.atleast_1d(val).astype(float) / 1000.0 if val is not None else np.array([]))
-        return ak.Array(result)[:, None,...]
+        return ak.Array(self._match_rotc(shot, raw_data, self._get_rotation_total_error(shot, raw_data)))[:, None, ...]
+
+    def _compose_velocity_tor_time(self, shot: int, raw_data: dict) -> ak.Array:
+        """Compose toroidal ion velocity time arrays per channel (in seconds)."""
+        return ak.Array(self._get_rotation_time(shot, raw_data, 'ROTC'))[:, None, ...]
 
     def _compose_n_i_over_n_e_data(self, shot: int, raw_data: dict) -> ak.Array:
         """Compose ion fraction time series per channel (dimensionless, 0-1).
